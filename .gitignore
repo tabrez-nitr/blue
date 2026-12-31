@@ -1,0 +1,59 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+credentials.json
+token.json
+client_secret*.json
+
+# Local databases (user accounts, expenses, private thoughts)
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+server/orbit.db
+
+# Cloudflare Wrangler local state & secrets
+.wrangler/
+
+# Next.js / Frontend build outputs
+client/.next/
+client/out/
+client/dist/
+dist/
+*.tsbuildinfo
+next-env.d.ts
+
+# Python virtual environment & caches
+.venv/
+server/.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Test reports & coverage
+coverage/
+playwright-report/
+test-results/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

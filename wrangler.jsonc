@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "orbit",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2025-02-24",
+  "assets": {
+    "directory": "./client/out",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "DEFAULT_TIMEZONE": "Asia/Kolkata",
+    "DEFAULT_CURRENCY": "INR",
+    "DEFAULT_YEAR": "2027"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "orbit-db",
+      "database_id": "dd790191-c46c-49fd-8c0d-91b90b02f0eb"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
+  "env": {
+    "development": {
+      "vars": {
+        "ENVIRONMENT": "development",
+        "APP_URL": "http://localhost:8787",
+        "DEFAULT_TIMEZONE": "Asia/Kolkata",
+        "DEFAULT_CURRENCY": "INR",
+        "DEFAULT_YEAR": "2027"
+      }
+    }
+  }
+}
