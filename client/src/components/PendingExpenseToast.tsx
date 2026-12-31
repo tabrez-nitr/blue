@@ -7,6 +7,7 @@ import { Check, Pencil, Plus, Receipt, X } from 'lucide-react';
 import { Button, Input } from './ui/primitives';
 import { apiFetch } from '@/lib/api';
 import { EXPENSE_CATEGORIES, formatINR, rupeesToPaise } from '@/lib/shared';
+import { playNotificationTone } from '@/lib/sound';
 import { useUIStore } from '@/stores/uiStore';
 
 export interface PendingTxDTO {
@@ -29,6 +30,7 @@ export function PendingExpenseToast() {
   const queryClient = useQueryClient();
   const hideFinancials = useUIStore((s) => s.hideFinancials);
   const openQuickAdd = useUIStore((s) => s.openQuickAdd);
+  const notificationTone = useUIStore((s) => s.notificationTone);
 
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -56,6 +58,7 @@ export function PendingExpenseToast() {
 
     const title = `${formatINR(active.amountPaise ?? 0, { hideAmount: hideFinancials })} paid to ${active.merchant}`;
     const body = `Suggested category: ${active.suggestedCategory}`;
+    playNotificationTone(notificationTone);
 
     const show = async () => {
       try {
@@ -81,7 +84,7 @@ export function PendingExpenseToast() {
     };
 
     void show();
-  }, [active, hideFinancials]);
+  }, [active, hideFinancials, notificationTone]);
 
   // Daily 6:00 PM & 10:00 PM IST reminder check for remaining pending transactions
   useEffect(() => {
@@ -110,6 +113,7 @@ export function PendingExpenseToast() {
 
       const title = `${slot === '6pm' ? '6:00 PM' : '10:00 PM'} Reminder: ${pending.length} pending`;
       const body = 'Tap to review or add your remaining transactions for today.';
+      playNotificationTone(notificationTone);
 
       try {
         if ('serviceWorker' in navigator) {
@@ -136,7 +140,7 @@ export function PendingExpenseToast() {
     void checkDailyReminder();
     const timer = window.setInterval(checkDailyReminder, 60_000);
     return () => window.clearInterval(timer);
-  }, [pending.length]);
+  }, [pending.length, notificationTone]);
 
   const approveMutation = useMutation({
     mutationFn: async (item: PendingTxDTO) => {

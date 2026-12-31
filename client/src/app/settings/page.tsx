@@ -3,11 +3,12 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, LogOut, Mail, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
+import { Bell, LogOut, Mail, RefreshCw, ShieldCheck, Sparkles, Volume2 } from 'lucide-react';
 import { useOrbit } from '@/components/Providers';
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@/components/ui/primitives';
 import { apiFetch } from '@/lib/api';
 import { clearPrivateLocalData } from '@/lib/db';
+import { NOTIFICATION_TONES, playNotificationTone, type NotificationTone } from '@/lib/sound';
 import { useUIStore } from '@/stores/uiStore';
 import type { ThemeMode } from '@/lib/shared';
 
@@ -26,6 +27,8 @@ export default function SettingsPage() {
   const { user, settings, updateSettings, clearAuth } = useOrbit();
   const theme = useUIStore((s) => s.theme);
   const setTheme = useUIStore((s) => s.setTheme);
+  const notificationTone = useUIStore((s) => s.notificationTone);
+  const setNotificationTone = useUIStore((s) => s.setNotificationTone);
   const [signingOut, setSigningOut] = useState(false);
   const [alertPerm, setAlertPerm] = useState<string>('default');
 
@@ -201,6 +204,37 @@ export default function SettingsPage() {
           {syncResult ? (
             <p className="text-xs text-[var(--text-secondary)] font-mono-nums">{syncResult}</p>
           ) : null}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]/60">
+            <div>
+              <p className="text-sm font-medium">Notification Tone</p>
+              <p className="text-xs text-[var(--text-muted)]">Plays for new bank alerts and 6 PM / 10 PM reminders while Orbit is open.</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={notificationTone}
+                onChange={(e) => {
+                  const next = e.target.value as NotificationTone;
+                  setNotificationTone(next);
+                  playNotificationTone(next);
+                }}
+                className="h-9 px-3 rounded-[10px] bg-[var(--elevated)] border border-[var(--border)] text-sm"
+              >
+                {NOTIFICATION_TONES.map((t) => (
+                  <option key={t.value} value={t.value}>{t.label}</option>
+                ))}
+              </select>
+              <Button
+                size="icon"
+                variant="secondary"
+                onClick={() => playNotificationTone(notificationTone)}
+                aria-label="Preview notification tone"
+                title="Preview tone"
+              >
+                <Volume2 className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
 
           <div className="rounded-xl bg-[var(--elevated)]/60 border border-[var(--border)] p-3.5 space-y-1.5 text-[11px] text-[var(--text-secondary)]">
             <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
