@@ -258,3 +258,43 @@ async def test_todays_focus_priorities_flow():
         # Delete
         r = await client.delete(f"/api/priorities/{ids[0]}")
         assert r.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_loans_separate_from_expenses():
+    await init_db()
+    username = f"loan_{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        r = await client.post(
+            "/api/auth/register",
+            json={"name": "Sam", "username": username, "password": "password123"},
+        )
+        assert r.status_code == 201
+
+        # Create lent & borrowed entries
+        r1 = await client.post(
+            "/api/loans",
+            json={"direction": "lent", "personName": "Rohan", "amountPaise": 50000, "reason": "Dinner split"},
+        )
+        assert r1.status_code == 201
+        loan_id = r1.json()["data"]["id"]
+
+        r2 = await client.post(
+            "/api/loans",
+            json={"direction": "borrowed", "personName": "Aarav", "amountPaise": 20000},
+        )
+        assert r2.status_code == 201
+
+        # Verify loans do NOT affect dashboard expenses
+        dash = (await client.get("/api/dashboard")).json()["data"]
+        assert dash["finance"]["monthlyExpensesPaise"] == 0
+
+        # Settle loan
+        r = await client.patch(f"/api/loans/{loan_id}", json={"status": "settled"})
+        assert r.status_code == 200
+        assert r.json()["data"]["status"] == "settled"
+        assert r.json()["data"]["settledAt"] is not None
+
+        # Delete
+        r = await client.delete(f"/api/loans/{loan_id}")
+        assert r.status_code == 200

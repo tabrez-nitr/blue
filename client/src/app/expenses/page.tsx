@@ -3,8 +3,9 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CalendarDays, Check, Inbox, Pencil, Plus, SlidersHorizontal, Trash2, Wallet, X } from 'lucide-react';
+import { CalendarDays, Check, HandCoins, Inbox, Pencil, Plus, SlidersHorizontal, Trash2, Wallet, X } from 'lucide-react';
 import { Badge, Button, Card, CardHeader, CardTitle, EmptyState, Input } from '@/components/ui/primitives';
+import { LendingSection } from '@/components/LendingSection';
 import { apiFetch } from '@/lib/api';
 import { EXPENSE_CATEGORIES, formatDisplayDate, formatINR, rupeesToPaise } from '@/lib/shared';
 import { useUIStore } from '@/stores/uiStore';
@@ -49,6 +50,7 @@ export default function ExpensesPage() {
   const todayIso = useMemo(() => getLocalIso(), []);
   const monthStartIso = useMemo(() => `${todayIso.slice(0, 7)}-01`, [todayIso]);
 
+  const [section, setSection] = useState<'expenses' | 'lending'>('expenses');
   const [filterOpen, setFilterOpen] = useState(false);
   const [preset, setPreset] = useState<DatePreset>('all');
   const [fromDate, setFromDate] = useState<string>('');
@@ -169,35 +171,81 @@ export default function ExpensesPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-[-0.03em]">Expenses</h1>
+          <h1 className="text-2xl font-semibold tracking-[-0.03em]">
+            {section === 'expenses' ? 'Expenses' : 'Lending & Borrowing'}
+          </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            {summary.count} {summary.count === 1 ? 'transaction' : 'transactions'} ·{' '}
-            <span className="font-mono-nums text-[var(--text-primary)]">
-              Spent {formatINR(summary.spentPaise, { hideAmount: hideFinancials })}
-            </span>
-            {summary.incomePaise > 0 ? (
-              <span className="font-mono-nums text-emerald-400">
-                {' '}· +{formatINR(summary.incomePaise, { hideAmount: hideFinancials })}
-              </span>
-            ) : null}
+            {section === 'expenses' ? (
+              <>
+                {summary.count} {summary.count === 1 ? 'transaction' : 'transactions'} ·{' '}
+                <span className="font-mono-nums text-[var(--text-primary)]">
+                  Spent {formatINR(summary.spentPaise, { hideAmount: hideFinancials })}
+                </span>
+                {summary.incomePaise > 0 ? (
+                  <span className="font-mono-nums text-emerald-400">
+                    {' '}· +{formatINR(summary.incomePaise, { hideAmount: hideFinancials })}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              'Tracked separately from expenses and monthly budget.'
+            )}
           </p>
         </div>
+
         <div className="flex flex-wrap items-center gap-2.5">
-          <Button
-            size="sm"
-            variant={filterOpen || hasDateFilter ? 'secondary' : 'outline'}
-            onClick={() => setFilterOpen((v) => !v)}
-            className={cn(hasDateFilter && 'border-emerald-500/40 text-emerald-400')}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            Filter
-            {hasDateFilter ? <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> : null}
-          </Button>
-          <Button size="sm" onClick={() => openQuickAdd('expense')}>
-            <Plus className="h-4 w-4" /> Log Transaction
-          </Button>
+          {section === 'expenses' ? (
+            <>
+              <Button
+                size="sm"
+                variant={filterOpen || hasDateFilter ? 'secondary' : 'outline'}
+                onClick={() => setFilterOpen((v) => !v)}
+                className={cn(hasDateFilter && 'border-emerald-500/40 text-emerald-400')}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Filter
+                {hasDateFilter ? <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> : null}
+              </Button>
+              <Button size="sm" onClick={() => openQuickAdd('expense')}>
+                <Plus className="h-4 w-4" /> Log Transaction
+              </Button>
+            </>
+          ) : null}
         </div>
       </div>
+
+      {/* Section Switcher: Expenses vs Lending & Borrowing */}
+      <div className="inline-flex p-1 rounded-xl bg-[var(--surface)] border border-[var(--border)]">
+        <button
+          type="button"
+          onClick={() => setSection('expenses')}
+          className={cn(
+            'inline-flex items-center gap-2 h-8 px-3.5 rounded-lg text-xs font-medium transition-colors cursor-pointer',
+            section === 'expenses'
+              ? 'bg-[var(--elevated)] text-[var(--text-primary)] border border-[var(--border)]'
+              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border border-transparent'
+          )}
+        >
+          <Wallet className="h-3.5 w-3.5 text-emerald-400" /> Expenses
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('lending')}
+          className={cn(
+            'inline-flex items-center gap-2 h-8 px-3.5 rounded-lg text-xs font-medium transition-colors cursor-pointer',
+            section === 'lending'
+              ? 'bg-[var(--elevated)] text-[var(--text-primary)] border border-[var(--border)]'
+              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border border-transparent'
+          )}
+        >
+          <HandCoins className="h-3.5 w-3.5 text-amber-400" /> Lending &amp; Borrowing
+        </button>
+      </div>
+
+      {section === 'lending' ? (
+        <LendingSection />
+      ) : (
+        <>
 
       {/* Collapsible Date Range Filter Panel */}
       <AnimatePresence initial={false}>
@@ -427,6 +475,8 @@ export default function ExpensesPage() {
           </motion.div>
         ) : null}
       </AnimatePresence>
+        </>
+      )}
     </div>
   );
 }

@@ -248,6 +248,24 @@ class GmailConnection(Base):
     updated_at: Mapped[str] = mapped_column(String(40), default=utc_now_iso)
 
 
+class Loan(Base):
+    __tablename__ = "loans"
+    __table_args__ = (Index("idx_loans_user_status", "user_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    direction: Mapped[str] = mapped_column(String(16), nullable=False)  # lent | borrowed
+    person_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    due_date: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open | settled
+    settled_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    deleted_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[str] = mapped_column(String(40), default=utc_now_iso)
+    updated_at: Mapped[str] = mapped_column(String(40), default=utc_now_iso)
+
+
 class SyncOperation(Base):
     __tablename__ = "sync_operations"
 

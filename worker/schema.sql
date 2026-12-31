@@ -180,6 +180,22 @@ CREATE TABLE IF NOT EXISTS gmail_connections (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS loans (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  direction TEXT NOT NULL,
+  person_name TEXT NOT NULL,
+  amount_paise INTEGER NOT NULL,
+  reason TEXT,
+  due_date TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  settled_at TEXT,
+  deleted_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_loans_user_status ON loans(user_id, status);
+
 CREATE TABLE IF NOT EXISTS sync_operations (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

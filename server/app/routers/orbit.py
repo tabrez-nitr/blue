@@ -11,6 +11,7 @@ from app.deps import AuthContext, ensure_user_settings, require_auth
 from app.models import (
     DailyPriority,
     Event,
+    Loan,
     Notification,
     SyncOperation,
     Target,
@@ -22,12 +23,14 @@ from app.models import (
 )
 from app.schemas import (
     CreateEventRequest,
+    CreateLoanRequest,
     CreatePriorityRequest,
     CreateTargetRequest,
     CreateThoughtRequest,
     CreateTransactionRequest,
     PushSyncBatchRequest,
     UpdateEventRequest,
+    UpdateLoanRequest,
     UpdatePriorityRequest,
     UpdateSettingsRequest,
     UpdateTargetRequest,
@@ -910,6 +913,105 @@ async def mark_all_notifications_read(
     )
     await db.commit()
     return {"ok": True, "data": {"readAll": True}}
+
+
+# --- Lending & Borrowing (Separate from Expenses) ---
+def _serialize_loan(row: Loan) -> dict:
+    return {
+        "id": row.id,
+        "direction": row.direction,
+        "personName": row.person_name,
+        "amountPaise": row.amount_paise,
+        "reason": row.reason,
+        "dueDate": row.due_date,
+        "status": row.status,
+        "settledAt": row.settled_at,
+        "createdAt": row.created_at,
+        "updatedAt": row.updated_at,
+    }
+
+
+@router.get("/loans")
+async def list_loans(auth: AuthContext = Depends(require_auth), db: AsyncSession = Depends(get_db)):
+    res = await db.execute(
+        select(Loan)
+        .where(Loan.user_id == auth.user.id, Loan.deleted_at.is_(None))
+        .order_by(asc(Loan.status), desc(Loan.created_at))
+    )
+    return {"ok": True, "data": [_serialize_loan(r) for r in res.scalars().all()]}
+
+
+@router.post("/loans", status_code=status.HTTP_201_CREATED)
+async def create_loan(
+    payload: CreateLoanRequest,
+    auth: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    now = utc_now_iso()
+    row = Loan(
+        id=new_uuid(),
+        user_id=auth.user.id,
+        direction=payload.direction,
+        person_name=payload.personName.strip(),
+        amount_paise=payload.amountPaise,
+        reason=payload.reason.strip() if payload.reason else None,
+        due_date=payload.dueDate or None,
+        status="open",
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "data": _serialize_loan(row)}
+
+
+@router.patch("/loans/{loan_id}")
+async def update_loan(
+    loan_id: str,
+    payload: UpdateLoanRequest,
+    auth: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(Loan).where(Loan.id == loan_id, Loan.user_id == auth.user.id, Loan.deleted_at.is_(None))
+    )
+    row = res.scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Entry not found."})
+
+    if payload.direction is not None:
+        row.direction = payload.direction
+    if payload.personName is not None:
+        row.person_name = payload.personName.strip()
+    if payload.amountPaise is not None:
+        row.amount_paise = payload.amountPaise
+    if payload.reason is not None:
+        row.reason = payload.reason.strip() or None
+    if payload.dueDate is not None:
+        row.due_date = payload.dueDate or None
+    if payload.status is not None:
+        row.status = payload.status
+        row.settled_at = utc_now_iso() if payload.status == "settled" else None
+    row.updated_at = utc_now_iso()
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "data": _serialize_loan(row)}
+
+
+@router.delete("/loans/{loan_id}")
+async def delete_loan(
+    loan_id: str,
+    auth: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(Loan).where(Loan.id == loan_id, Loan.user_id == auth.user.id))
+    row = res.scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Entry not found."})
+    row.deleted_at = utc_now_iso()
+    await db.commit()
+    return {"ok": True, "data": {"deleted": True}}
 
 
 # --- Idempotent Offline Sync Push ---

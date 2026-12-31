@@ -194,6 +194,23 @@ class UpdateThoughtRequest(BaseModel):
     isFavorite: bool | None = None
 
 
+class CreateLoanRequest(BaseModel):
+    direction: Literal["lent", "borrowed"]
+    personName: str = Field(min_length=1, max_length=120)
+    amountPaise: int = Field(gt=0)
+    reason: str | None = Field(default=None, max_length=300)
+    dueDate: str | None = None
+
+
+class UpdateLoanRequest(BaseModel):
+    direction: Literal["lent", "borrowed"] | None = None
+    personName: str | None = Field(default=None, min_length=1, max_length=120)
+    amountPaise: int | None = Field(default=None, gt=0)
+    reason: str | None = Field(default=None, max_length=300)
+    dueDate: str | None = None
+    status: Literal["open", "settled"] | None = None
+
+
 class SyncOperationItem(BaseModel):
     id: str
     entityType: Literal["priority", "thought", "target", "transaction", "event"]

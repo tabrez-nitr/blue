@@ -868,6 +868,70 @@ app.post('/api/gmail/disconnect', async (c) => {
   return c.json({ ok: true, data: { disconnected: true } });
 });
 
+// Lending & Borrowing (separate from expenses)
+function serializeLoan(r: any) {
+  return {
+    id: r.id,
+    direction: r.direction,
+    personName: r.person_name,
+    amountPaise: r.amount_paise,
+    reason: r.reason,
+    dueDate: r.due_date,
+    status: r.status,
+    settledAt: r.settled_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+app.get('/api/loans', async (c) => {
+  const user = requireAuth(c);
+  if (user instanceof Response) return user;
+  const res = await c.env.DB.prepare('SELECT * FROM loans WHERE user_id = ? AND deleted_at IS NULL ORDER BY status ASC, created_at DESC').bind(user.id).all<any>();
+  return c.json({ ok: true, data: (res.results ?? []).map(serializeLoan) });
+});
+
+app.post('/api/loans', async (c) => {
+  const user = requireAuth(c);
+  if (user instanceof Response) return user;
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  await c.env.DB.prepare(
+    'INSERT INTO loans (id, user_id, direction, person_name, amount_paise, reason, due_date, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(id, user.id, b.direction === 'borrowed' ? 'borrowed' : 'lent', String(b.personName ?? '').trim(), Math.round(Number(b.amountPaise)), b.reason ? String(b.reason).trim() : null, b.dueDate || null, 'open', now, now).run();
+  const row = await c.env.DB.prepare('SELECT * FROM loans WHERE id = ?').bind(id).first<any>();
+  return c.json({ ok: true, data: serializeLoan(row) }, 201);
+});
+
+app.patch('/api/loans/:id', async (c) => {
+  const user = requireAuth(c);
+  if (user instanceof Response) return user;
+  const b = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+  const fields: string[] = ['updated_at = ?'];
+  const vals: any[] = [nowIso()];
+  if (b.direction !== undefined) { fields.push('direction = ?'); vals.push(b.direction); }
+  if (b.personName !== undefined) { fields.push('person_name = ?'); vals.push(String(b.personName).trim()); }
+  if (b.amountPaise !== undefined) { fields.push('amount_paise = ?'); vals.push(Math.round(Number(b.amountPaise))); }
+  if (b.reason !== undefined) { fields.push('reason = ?'); vals.push(b.reason ? String(b.reason).trim() : null); }
+  if (b.dueDate !== undefined) { fields.push('due_date = ?'); vals.push(b.dueDate || null); }
+  if (b.status !== undefined) {
+    fields.push('status = ?', 'settled_at = ?');
+    vals.push(b.status, b.status === 'settled' ? nowIso() : null);
+  }
+  vals.push(c.req.param('id'), user.id);
+  await c.env.DB.prepare(`UPDATE loans SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`).bind(...vals).run();
+  const row = await c.env.DB.prepare('SELECT * FROM loans WHERE id = ?').bind(c.req.param('id')).first<any>();
+  return c.json({ ok: true, data: serializeLoan(row) });
+});
+
+app.delete('/api/loans/:id', async (c) => {
+  const user = requireAuth(c);
+  if (user instanceof Response) return user;
+  await c.env.DB.prepare('UPDATE loans SET deleted_at = ? WHERE id = ? AND user_id = ?').bind(nowIso(), c.req.param('id'), user.id).run();
+  return c.json({ ok: true, data: { deleted: true } });
+});
+
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
