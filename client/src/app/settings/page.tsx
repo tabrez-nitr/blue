@@ -153,17 +153,15 @@ export default function SettingsPage() {
               {alertPerm === 'granted' ? 'Alerts Enabled' : alertPerm === 'denied' ? 'Alerts Blocked' : 'Enable Alerts'}
             </Button>
 
-            {gmail?.devSimulationEnabled ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => simulateMutation.mutate()}
-                disabled={simulateMutation.isPending}
-              >
-                <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                {simulateMutation.isPending ? 'Sending...' : 'Test bank alert'}
-              </Button>
-            ) : null}
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => simulateMutation.mutate()}
+              disabled={simulateMutation.isPending}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+              {simulateMutation.isPending ? 'Sending...' : 'Test bank alert'}
+            </Button>
 
             {gmail?.connected ? (
               <Button size="sm" variant="danger" onClick={() => disconnectMutation.mutate()}>

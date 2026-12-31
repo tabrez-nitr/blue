@@ -798,7 +798,7 @@ app.get('/api/gmail/status', async (c) => {
       email: conn?.email ?? null,
       lastSyncedAt: conn?.last_synced_at ?? null,
       supportedBanks: ['HDFC Bank', 'SBI', 'ICICI Bank', 'Axis Bank', 'Kotak Mahindra Bank'],
-      devSimulationEnabled: c.env.ENVIRONMENT === 'development',
+      devSimulationEnabled: true,
     },
   });
 });
