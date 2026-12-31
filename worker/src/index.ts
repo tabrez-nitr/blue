@@ -587,6 +587,7 @@ app.patch('/api/transactions/:id', async (c) => {
   if (b.merchant !== undefined) { fields.push('merchant = ?'); vals.push(String(b.merchant).trim()); }
   if (b.category !== undefined) { fields.push('category = ?'); vals.push(b.category); }
   if (b.paymentMethod !== undefined) { fields.push('payment_method = ?'); vals.push(b.paymentMethod); }
+  if (b.occurredAt !== undefined) { fields.push('occurred_at = ?'); vals.push(b.occurredAt); }
   vals.push(c.req.param('id'), user.id);
   await c.env.DB.prepare(`UPDATE transactions SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`).bind(...vals).run();
   return c.json({ ok: true, data: { updated: true } });

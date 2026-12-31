@@ -459,6 +459,8 @@ async def update_transaction(
         tx.category = payload.category
     if payload.paymentMethod is not None:
         tx.payment_method = payload.paymentMethod
+    if payload.occurredAt is not None:
+        tx.occurred_at = payload.occurredAt
     if payload.notes is not None:
         tx.notes = payload.notes.strip() or None
     tx.updated_at = utc_now_iso()

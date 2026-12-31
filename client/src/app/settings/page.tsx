@@ -1,21 +1,65 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { LogOut } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Bell, LogOut, Mail, Sparkles } from 'lucide-react';
 import { useOrbit } from '@/components/Providers';
-import { Button, Card, CardContent, CardHeader, CardTitle } from '@/components/ui/primitives';
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@/components/ui/primitives';
 import { apiFetch } from '@/lib/api';
 import { clearPrivateLocalData } from '@/lib/db';
 import { useUIStore } from '@/stores/uiStore';
 import type { ThemeMode } from '@/lib/shared';
 
+interface GmailStatusDTO {
+  oauthConfigured: boolean;
+  connected: boolean;
+  email: string | null;
+  lastSyncedAt: string | null;
+  supportedBanks: string[];
+  devSimulationEnabled: boolean;
+}
+
 export default function SettingsPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { user, settings, updateSettings, clearAuth } = useOrbit();
   const theme = useUIStore((s) => s.theme);
   const setTheme = useUIStore((s) => s.setTheme);
   const [signingOut, setSigningOut] = useState(false);
+  const [alertPerm, setAlertPerm] = useState<string>('default');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      setAlertPerm(window.Notification.permission);
+    }
+  }, []);
+
+  const { data: gmail } = useQuery<GmailStatusDTO>({
+    queryKey: ['gmail-status'],
+    queryFn: () => apiFetch('/api/gmail/status'),
+  });
+
+  const simulateMutation = useMutation({
+    mutationFn: () => apiFetch('/api/pending-transactions/simulate', { method: 'POST' }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['pending-transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+  });
+
+  const disconnectMutation = useMutation({
+    mutationFn: () => apiFetch('/api/gmail/disconnect', { method: 'POST' }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['gmail-status'] }),
+  });
+
+  const requestPushPermission = async () => {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      const result = await window.Notification.requestPermission();
+      setAlertPerm(result);
+    }
+  };
 
   if (!user) return null;
 
@@ -35,16 +79,24 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-6 max-w-2xl">
-      <div><h1 className="text-2xl font-semibold tracking-[-0.03em]">Settings</h1><p className="text-sm text-[var(--text-secondary)]">Preferences, privacy &amp; account.</p></div>
+      <div>
+        <h1 className="text-2xl font-semibold tracking-[-0.03em]">Settings</h1>
+        <p className="text-sm text-[var(--text-secondary)]">Preferences, alerts, Gmail &amp; account.</p>
+      </div>
+
       <Card>
         <CardHeader><CardTitle>Profile</CardTitle></CardHeader>
         <CardContent className="flex items-center justify-between gap-4">
-          <div><p className="text-sm font-medium">{user.name}</p><p className="text-xs text-[var(--text-muted)] font-mono-nums">@{user.username ?? user.email.split('@')[0]}</p></div>
+          <div>
+            <p className="text-sm font-medium">{user.name}</p>
+            <p className="text-xs text-[var(--text-muted)] font-mono-nums">@{user.username ?? user.email.split('@')[0]}</p>
+          </div>
           <Button variant="danger" size="sm" onClick={handleLogout} disabled={signingOut}>
             <LogOut className="h-3.5 w-3.5" /> {signingOut ? 'Signing out...' : 'Sign out'}
           </Button>
         </CardContent>
       </Card>
+
       <Card>
         <CardHeader><CardTitle>Preferences</CardTitle></CardHeader>
         <CardContent className="space-y-4">
@@ -72,6 +124,60 @@ export default function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Alerts & Gmail Automation (moved from Expenses) */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <Mail className="h-4 w-4 text-emerald-400" />
+            <CardTitle>Alerts &amp; Gmail Detection</CardTitle>
+            <Badge tone={gmail?.connected ? 'emerald' : 'default'}>
+              {gmail?.connected ? 'Connected' : gmail?.oauthConfigured ? 'Ready' : 'Optional'}
+            </Badge>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+            {gmail?.connected
+              ? `Monitoring ${gmail.email} (read-only) for ${gmail.supportedBanks.join(', ')}. Detected transactions pop up with Add Expense, Edit, or Ignore.`
+              : `Connect Gmail (OAuth read-only) to auto-detect bank alerts from ${gmail?.supportedBanks.join(', ') ?? 'HDFC, SBI, ICICI, Axis & Kotak'}. Alerts never auto-approve.`}
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              size="sm"
+              variant={alertPerm === 'granted' ? 'secondary' : 'outline'}
+              onClick={requestPushPermission}
+            >
+              <Bell className="h-3.5 w-3.5" />
+              {alertPerm === 'granted' ? 'Alerts Enabled' : alertPerm === 'denied' ? 'Alerts Blocked' : 'Enable Alerts'}
+            </Button>
+
+            {gmail?.devSimulationEnabled ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => simulateMutation.mutate()}
+                disabled={simulateMutation.isPending}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                {simulateMutation.isPending ? 'Sending...' : 'Test bank alert'}
+              </Button>
+            ) : null}
+
+            {gmail?.connected ? (
+              <Button size="sm" variant="danger" onClick={() => disconnectMutation.mutate()}>
+                Disconnect Gmail
+              </Button>
+            ) : gmail?.oauthConfigured ? (
+              <a href="/api/gmail/connect">
+                <Button size="sm" variant="secondary">Connect Gmail</Button>
+              </a>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader><CardTitle>Install Orbit PWA</CardTitle></CardHeader>
         <CardContent className="space-y-2 text-xs text-[var(--text-secondary)] leading-relaxed">

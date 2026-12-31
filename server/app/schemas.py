@@ -117,6 +117,7 @@ class UpdateTransactionRequest(BaseModel):
     merchant: str | None = Field(default=None, min_length=1, max_length=120)
     category: str | None = Field(default=None, min_length=1, max_length=60)
     paymentMethod: Literal["upi", "cash", "debit_card", "credit_card", "net_banking", "other"] | None = None
+    occurredAt: str | None = None
     notes: str | None = Field(default=None, max_length=500)
 
 
