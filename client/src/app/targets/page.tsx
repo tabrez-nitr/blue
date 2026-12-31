@@ -3,11 +3,12 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Pencil, Plus, Target, Trash2, X } from 'lucide-react';
+import { LayoutGrid, List, Pencil, Plus, Target, Trash2, X } from 'lucide-react';
 import { Badge, Button, Card, EmptyState, Input } from '@/components/ui/primitives';
 import { apiFetch } from '@/lib/api';
 import { TARGET_CATEGORIES } from '@/lib/shared';
 import { useUIStore } from '@/stores/uiStore';
+import { cn } from '@/lib/utils';
 
 interface TargetItem {
   id: string;
@@ -28,6 +29,7 @@ export default function TargetsPage() {
     queryFn: () => apiFetch('/api/targets'),
   });
 
+  const [viewMode, setViewMode] = useState<'compact' | 'grid'>('compact');
   const [editing, setEditing] = useState<TargetItem | null>(null);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<string>(TARGET_CATEGORIES[0]);
@@ -64,16 +66,46 @@ export default function TargetsPage() {
     setDeadline(t.deadline?.slice(0, 10) ?? '');
   };
 
+  const completedCount = data.filter((t) => t.targetValue > 0 && t.currentValue >= t.targetValue).length;
+
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between gap-3">
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2.5">
         <div>
           <h1 className="text-2xl font-semibold tracking-[-0.03em]">Targets</h1>
-          <p className="text-sm text-[var(--text-secondary)]">Goals, milestones &amp; habits for 2027.</p>
+          <p className="text-xs text-[var(--text-secondary)] font-mono-nums">
+            {data.length} total · {completedCount} completed
+          </p>
         </div>
-        <Button size="sm" onClick={() => openQuickAdd('target')}>
-          <Plus className="h-4 w-4" /> New Target
-        </Button>
+        <div className="flex items-center gap-2">
+          <div className="inline-flex p-0.5 rounded-xl bg-[var(--surface)] border border-[var(--border)]">
+            <button
+              type="button"
+              onClick={() => setViewMode('compact')}
+              className={cn(
+                'h-8 w-8 rounded-[10px] flex items-center justify-center transition-colors cursor-pointer',
+                viewMode === 'compact' ? 'bg-[var(--elevated)] text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+              )}
+              aria-label="Compact list view"
+            >
+              <List className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              className={cn(
+                'h-8 w-8 rounded-[10px] flex items-center justify-center transition-colors cursor-pointer',
+                viewMode === 'grid' ? 'bg-[var(--elevated)] text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+              )}
+              aria-label="Grid view"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <Button size="sm" onClick={() => openQuickAdd('target')}>
+            <Plus className="h-4 w-4" /> New
+          </Button>
+        </div>
       </div>
 
       {!isLoading && data.length === 0 ? (
@@ -85,73 +117,97 @@ export default function TargetsPage() {
             action={<Button onClick={() => openQuickAdd('target')}><Plus className="h-4 w-4" /> Create Target</Button>}
           />
         </Card>
+      ) : viewMode === 'compact' ? (
+        <Card className="overflow-hidden">
+          <div className="divide-y divide-[var(--border)]">
+            {data.map((t) => {
+              const pct = t.targetValue > 0 ? Math.min(100, Math.round((t.currentValue / t.targetValue) * 100)) : 0;
+              return (
+                <div key={t.id} className="px-3.5 py-2.5 sm:px-4 sm:py-3 space-y-2 hover:bg-[var(--elevated)]/30 transition-colors">
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] sm:text-sm font-medium truncate leading-tight">{t.title}</p>
+                      <p className="text-[11px] text-[var(--text-muted)] font-mono-nums truncate mt-0.5">
+                        {t.currentValue}/{t.targetValue} {t.unit ?? ''} · {t.category}
+                        {t.deadline ? ` · ${t.deadline.slice(0, 10)}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Badge tone={pct >= 100 ? 'emerald' : 'violet'} className="font-mono-nums px-1.5 py-0.5 text-[10px]">
+                        {pct}%
+                      </Badge>
+                      <button
+                        type="button"
+                        onClick={() => updateMutation.mutate({ id: t.id, body: { currentValue: t.currentValue + 1 } })}
+                        className="h-7 px-2 rounded-lg bg-[var(--elevated)] border border-[var(--border)] hover:border-violet-500/40 text-[11px] font-mono-nums font-medium cursor-pointer active:scale-95 transition-all"
+                        aria-label="Increment progress by 1"
+                      >
+                        +1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEdit(t)}
+                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--elevated)] cursor-pointer transition-colors"
+                        aria-label="Edit target"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteMutation.mutate(t.id)}
+                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-red-400 hover:bg-red-500/10 cursor-pointer transition-colors"
+                        aria-label="Delete target"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="h-1 w-full rounded-full bg-[var(--elevated)] overflow-hidden">
+                    <div
+                      className={cn('h-full rounded-full transition-all duration-300', pct >= 100 ? 'bg-emerald-500' : 'bg-violet-500')}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
           {data.map((t) => {
             const pct = t.targetValue > 0 ? Math.min(100, Math.round((t.currentValue / t.targetValue) * 100)) : 0;
             return (
-              <Card key={t.id} className="p-5 card-interactive space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium truncate">{t.title}</p>
-                    <p className="text-xs text-[var(--text-muted)]">{t.category}</p>
+              <Card key={t.id} className="p-3.5 sm:p-4 card-interactive flex flex-col justify-between gap-2.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-start justify-between gap-1.5">
+                    <p className="text-[13px] font-medium line-clamp-2 leading-snug">{t.title}</p>
+                    <Badge tone={pct >= 100 ? 'emerald' : 'violet'} className="font-mono-nums px-1.5 text-[10px] shrink-0">
+                      {pct}%
+                    </Badge>
                   </div>
-                  <Badge tone={pct >= 100 ? 'emerald' : 'violet'} className="font-mono-nums">{pct}%</Badge>
-                </div>
-
-                <div className="h-1.5 w-full rounded-full bg-[var(--elevated)] overflow-hidden">
-                  <div className={`h-full rounded-full transition-all duration-300 ${pct >= 100 ? 'bg-emerald-500' : 'bg-violet-500'}`} style={{ width: `${pct}%` }} />
-                </div>
-
-                <div className="flex justify-between text-xs text-[var(--text-muted)] font-mono-nums">
-                  <span>{t.currentValue} / {t.targetValue} {t.unit ?? ''}</span>
-                  <span>{t.deadline ? t.deadline.slice(0, 10) : 'No deadline'}</span>
-                </div>
-
-                <div className="flex items-center justify-between pt-2 border-t border-[var(--border)]/60">
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="h-7 px-2.5 text-[11px]"
-                      onClick={() =>
-                        updateMutation.mutate({
-                          id: t.id,
-                          body: { currentValue: t.currentValue + 1 },
-                        })
-                      }
-                    >
-                      +1
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2.5 text-[11px]"
-                      onClick={() =>
-                        updateMutation.mutate({
-                          id: t.id,
-                          body: { currentValue: t.currentValue + 10 },
-                        })
-                      }
-                    >
-                      +10
-                    </Button>
+                  <p className="text-[11px] text-[var(--text-muted)] font-mono-nums truncate">
+                    {t.currentValue}/{t.targetValue} {t.unit ?? ''}
+                  </p>
+                  <div className="h-1.5 w-full rounded-full bg-[var(--elevated)] overflow-hidden">
+                    <div className={cn('h-full rounded-full transition-all', pct >= 100 ? 'bg-emerald-500' : 'bg-violet-500')} style={{ width: `${pct}%` }} />
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => startEdit(t)}
-                      className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--elevated)] cursor-pointer transition-colors"
-                      aria-label="Edit target"
-                    >
+                </div>
+                <div className="flex items-center justify-between pt-1.5 border-t border-[var(--border)]/60">
+                  <button
+                    type="button"
+                    onClick={() => updateMutation.mutate({ id: t.id, body: { currentValue: t.currentValue + 1 } })}
+                    className="h-7 px-2 rounded-lg bg-[var(--elevated)] border border-[var(--border)] text-[11px] font-mono-nums font-medium cursor-pointer active:scale-95"
+                  >
+                    +1
+                  </button>
+                  <div className="flex items-center gap-0.5">
+                    <button type="button" onClick={() => startEdit(t)} className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer" aria-label="Edit target">
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteMutation.mutate(t.id)}
-                      className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-400 hover:bg-red-500/10 cursor-pointer transition-colors"
-                      aria-label="Delete target"
-                    >
+                    <button type="button" onClick={() => deleteMutation.mutate(t.id)} className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-red-400 cursor-pointer" aria-label="Delete target">
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>

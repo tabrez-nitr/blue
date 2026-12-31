@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
 import {
   BarChart3, Bell, CalendarClock, ChevronLeft, ChevronRight, Eye, EyeOff, Home, Lock,
   Moon, NotebookPen, Plus, Search, Settings, ShieldCheck, Sun, Target, Wallet, WifiOff,
@@ -215,6 +216,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const toggleTheme = useUIStore((s) => s.toggleTheme);
   const isOnline = useUIStore((s) => s.isOnline);
 
+  const { data: notifList = [] } = useQuery<Array<{ isRead?: boolean }>>({
+    queryKey: ['notifications'],
+    queryFn: () => apiFetch('/api/notifications'),
+    enabled: Boolean(user),
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  });
+  const hasUnread = notifList.some((n) => !n.isRead);
+
   if (authLoading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--bg)] gap-3">
@@ -272,6 +282,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {SECONDARY_NAV.map((item) => {
             const Icon = item.icon;
             const active = pathname.startsWith(item.href);
+            const showDot = item.href === '/notifications' && hasUnread;
             return (
               <Link key={item.href} href={item.href}
                 className={cn('relative flex items-center gap-3 h-9 px-2.5 rounded-[10px] text-[13px] font-medium transition-colors active:scale-[0.97]',
@@ -284,7 +295,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     className="absolute inset-0 rounded-[10px] bg-[var(--elevated)] border border-[var(--border)] -z-10"
                   />
                 ) : null}
-                <Icon className="h-4 w-4 shrink-0" />
+                <span className="relative shrink-0">
+                  <Icon className="h-4 w-4" />
+                  {showDot ? (
+                    <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[var(--surface)]" />
+                  ) : null}
+                </span>
                 {!collapsed ? <span>{item.label}</span> : null}
               </Link>
             );
@@ -330,10 +346,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
               <Link
                 href="/notifications"
-                className="h-8 w-8 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--elevated)]"
-                aria-label="Notifications"
+                className="relative h-8 w-8 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--elevated)]"
+                aria-label={hasUnread ? 'Unread notifications' : 'Notifications'}
               >
                 <Bell className="h-4 w-4" />
+                {hasUnread ? (
+                  <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[var(--surface)]" />
+                ) : null}
               </Link>
               <Link
                 href="/settings"
