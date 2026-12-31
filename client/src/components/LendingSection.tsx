@@ -384,6 +384,12 @@ export function LendingSection() {
                   placeholder="Note / reason (optional)"
                 />
 
+                {saveMutation.isError ? (
+                  <p className="text-xs text-red-400">
+                    {saveMutation.error instanceof Error ? saveMutation.error.message : 'Could not save entry.'}
+                  </p>
+                ) : null}
+
                 <div className="flex justify-end gap-2.5 pt-2">
                   <Button variant="ghost" onClick={() => setModalOpen(false)}>Cancel</Button>
                   <Button type="submit" disabled={saveMutation.isPending}>

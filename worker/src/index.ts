@@ -869,6 +869,31 @@ app.post('/api/gmail/disconnect', async (c) => {
 });
 
 // Lending & Borrowing (separate from expenses)
+let loansTableEnsured = false;
+async function ensureLoansTable(db: D1Database) {
+  if (loansTableEnsured) return;
+  await db.batch([
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS loans (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        direction TEXT NOT NULL,
+        person_name TEXT NOT NULL,
+        amount_paise INTEGER NOT NULL,
+        reason TEXT,
+        due_date TEXT,
+        status TEXT NOT NULL DEFAULT 'open',
+        settled_at TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_loans_user_status ON loans(user_id, status)'),
+  ]);
+  loansTableEnsured = true;
+}
+
 function serializeLoan(r: any) {
   return {
     id: r.id,
@@ -887,6 +912,7 @@ function serializeLoan(r: any) {
 app.get('/api/loans', async (c) => {
   const user = requireAuth(c);
   if (user instanceof Response) return user;
+  await ensureLoansTable(c.env.DB);
   const res = await c.env.DB.prepare('SELECT * FROM loans WHERE user_id = ? AND deleted_at IS NULL ORDER BY status ASC, created_at DESC').bind(user.id).all<any>();
   return c.json({ ok: true, data: (res.results ?? []).map(serializeLoan) });
 });
@@ -894,12 +920,18 @@ app.get('/api/loans', async (c) => {
 app.post('/api/loans', async (c) => {
   const user = requireAuth(c);
   if (user instanceof Response) return user;
+  await ensureLoansTable(c.env.DB);
   const b = (await c.req.json().catch(() => ({}))) as any;
+  const personName = String(b.personName ?? '').trim();
+  const amountPaise = Math.round(Number(b.amountPaise));
+  if (!personName || !Number.isFinite(amountPaise) || amountPaise <= 0) {
+    return c.json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Valid person name and amount are required.' } }, 400);
+  }
   const id = crypto.randomUUID();
   const now = nowIso();
   await c.env.DB.prepare(
     'INSERT INTO loans (id, user_id, direction, person_name, amount_paise, reason, due_date, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).bind(id, user.id, b.direction === 'borrowed' ? 'borrowed' : 'lent', String(b.personName ?? '').trim(), Math.round(Number(b.amountPaise)), b.reason ? String(b.reason).trim() : null, b.dueDate || null, 'open', now, now).run();
+  ).bind(id, user.id, b.direction === 'borrowed' ? 'borrowed' : 'lent', personName, amountPaise, b.reason ? String(b.reason).trim() : null, b.dueDate || null, 'open', now, now).run();
   const row = await c.env.DB.prepare('SELECT * FROM loans WHERE id = ?').bind(id).first<any>();
   return c.json({ ok: true, data: serializeLoan(row) }, 201);
 });
@@ -907,6 +939,7 @@ app.post('/api/loans', async (c) => {
 app.patch('/api/loans/:id', async (c) => {
   const user = requireAuth(c);
   if (user instanceof Response) return user;
+  await ensureLoansTable(c.env.DB);
   const b = (await c.req.json().catch(() => ({}))) as Record<string, any>;
   const fields: string[] = ['updated_at = ?'];
   const vals: any[] = [nowIso()];
@@ -928,6 +961,7 @@ app.patch('/api/loans/:id', async (c) => {
 app.delete('/api/loans/:id', async (c) => {
   const user = requireAuth(c);
   if (user instanceof Response) return user;
+  await ensureLoansTable(c.env.DB);
   await c.env.DB.prepare('UPDATE loans SET deleted_at = ? WHERE id = ? AND user_id = ?').bind(nowIso(), c.req.param('id'), user.id).run();
   return c.json({ ok: true, data: { deleted: true } });
 });
