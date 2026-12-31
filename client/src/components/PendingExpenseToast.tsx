@@ -43,26 +43,43 @@ export function PendingExpenseToast() {
 
   const active = pending.find((p) => !dismissedIds.has(p.id)) ?? null;
 
-  // Trigger native browser notification when permitted (graceful fallback if unsupported)
+  // Trigger native phone/OS notification via ServiceWorkerRegistration (required on Android/iOS)
+  // with fallback to window.Notification on desktop browsers that support it.
   useEffect(() => {
     if (!active || typeof window === 'undefined' || !('Notification' in window)) return;
-    if (window.Notification.permission === 'granted') {
-      const seenKey = `orbit-notif-${active.id}`;
-      if (!sessionStorage.getItem(seenKey)) {
-        sessionStorage.setItem(seenKey, '1');
-        try {
-          new window.Notification(
-            `${formatINR(active.amountPaise ?? 0, { hideAmount: hideFinancials })} paid to ${active.merchant}`,
-            {
-              body: `Suggested category: ${active.suggestedCategory}`,
-              icon: '/logo.png',
-            }
-          );
-        } catch {
-          // Ignore environments that restrict Notification constructor
+    if (window.Notification.permission !== 'granted') return;
+
+    const seenKey = `orbit-notif-${active.id}`;
+    if (sessionStorage.getItem(seenKey)) return;
+    sessionStorage.setItem(seenKey, '1');
+
+    const title = `${formatINR(active.amountPaise ?? 0, { hideAmount: hideFinancials })} paid to ${active.merchant}`;
+    const body = `Suggested category: ${active.suggestedCategory}`;
+
+    const show = async () => {
+      try {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          await reg.showNotification(title, {
+            body,
+            icon: '/icons/icon-192.png',
+            badge: '/icons/icon-192.png',
+            tag: `orbit-tx-${active.id}`,
+            data: { url: '/expenses', pendingId: active.id },
+          });
+          return;
         }
+      } catch {
+        // Fallback below
       }
-    }
+      try {
+        new window.Notification(title, { body, icon: '/logo.png' });
+      } catch {
+        // Ignore unsupported environments
+      }
+    };
+
+    void show();
   }, [active, hideFinancials]);
 
   const approveMutation = useMutation({
