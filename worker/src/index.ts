@@ -2,13 +2,20 @@ import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import {
   createPkcePair,
+  decryptSecret,
   encryptSecret,
   generateToken,
   hashPassword,
   sha256Hex,
   verifyPassword,
 } from './crypto';
-import { ANONYMIZED_SAMPLES, parseTransactionEmail } from './bankParser';
+import {
+  ANONYMIZED_SAMPLES,
+  BANK_SENDER_ALLOWLIST,
+  isAllowedBankSender,
+  isSensitiveEmail,
+  parseTransactionEmail,
+} from './bankParser';
 import {
   DEFAULT_2027_TIMELINE,
   DEFAULT_DASHBOARD_LAYOUT,
@@ -828,13 +835,195 @@ app.get('/api/gmail/connect', async (c) => {
   return c.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
 });
 
+// Secure Gmail sync helper:
+// - Queries ONLY allowlisted official bank senders (never personal emails)
+// - Skips any email containing OTP / CVV / PIN / statement / KYC / password
+// - NEVER stores raw email subject or body in D1
+// - Creates pending_transactions only (never auto-approves)
+function extractPlainTextFromGmailPayload(payload: any): string {
+  if (!payload) return '';
+  if (payload.body?.data && (!payload.mimeType || payload.mimeType === 'text/plain')) {
+    try {
+      const b64 = String(payload.body.data).replace(/-/g, '+').replace(/_/g, '/');
+      return atob(b64);
+    } catch {
+      return '';
+    }
+  }
+  if (Array.isArray(payload.parts)) {
+    for (const part of payload.parts) {
+      if (part.mimeType === 'text/plain' && part.body?.data) {
+        try {
+          const b64 = String(part.body.data).replace(/-/g, '+').replace(/_/g, '/');
+          return atob(b64);
+        } catch {
+          continue;
+        }
+      }
+      const nested = extractPlainTextFromGmailPayload(part);
+      if (nested) return nested;
+    }
+  }
+  return '';
+}
+
+async function ensureProcessedEmailsTable(db: D1Database) {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS processed_emails (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        processed_at TEXT NOT NULL,
+        UNIQUE(user_id, message_id)
+      )`
+    )
+    .run();
+}
+
+async function syncUserGmail(env: Env, userId: string): Promise<{ added: number; skippedSensitive: number }> {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || (env.ENCRYPTION_KEY ?? '').length !== 64) {
+    return { added: 0, skippedSensitive: 0 };
+  }
+  await ensureProcessedEmailsTable(env.DB);
+
+  const conn = await env.DB.prepare('SELECT * FROM gmail_connections WHERE user_id = ? AND is_active = 1')
+    .bind(userId)
+    .first<any>();
+  if (!conn) return { added: 0, skippedSensitive: 0 };
+
+  const refreshToken = await decryptSecret(conn.encrypted_refresh_token, env.ENCRYPTION_KEY!);
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      refresh_token: refreshToken,
+      grant_type: 'refresh_token',
+    }),
+  });
+  if (!tokenRes.ok) return { added: 0, skippedSensitive: 0 };
+  const { access_token: accessToken } = (await tokenRes.json()) as { access_token?: string };
+  if (!accessToken) return { added: 0, skippedSensitive: 0 };
+
+  // Strict sender allowlist query — never reads non-bank emails
+  const q = `from:(${BANK_SENDER_ALLOWLIST.join(' OR ')}) newer_than:7d`;
+  const listRes = await fetch(
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=15&q=${encodeURIComponent(q)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!listRes.ok) return { added: 0, skippedSensitive: 0 };
+  const listData = (await listRes.json()) as { messages?: Array<{ id: string }> };
+  const messages = listData.messages ?? [];
+
+  let added = 0;
+  let skippedSensitive = 0;
+  const now = nowIso();
+
+  for (const m of messages) {
+    const already = await env.DB.prepare('SELECT id FROM processed_emails WHERE user_id = ? AND message_id = ?')
+      .bind(userId, m.id)
+      .first();
+    if (already) continue;
+
+    const msgRes = await fetch(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}?format=full`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!msgRes.ok) continue;
+    const msg = (await msgRes.json()) as { payload?: any };
+    const headers: Array<{ name: string; value: string }> = msg.payload?.headers ?? [];
+    const fromHeader = headers.find((h) => h.name.toLowerCase() === 'from')?.value ?? '';
+    const subject = headers.find((h) => h.name.toLowerCase() === 'subject')?.value ?? '';
+
+    if (!isAllowedBankSender(fromHeader)) {
+      await env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(crypto.randomUUID(), userId, m.id, 'skipped_sender', now)
+        .run();
+      continue;
+    }
+
+    const bodyText = extractPlainTextFromGmailPayload(msg.payload);
+
+    // Hard sensitive-data guard: NEVER parse or store OTPs, CVVs, PINs, passwords, statements, KYC
+    if (isSensitiveEmail(subject, bodyText)) {
+      skippedSensitive++;
+      await env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(crypto.randomUUID(), userId, m.id, 'skipped_sensitive', now)
+        .run();
+      continue;
+    }
+
+    const parsed = parseTransactionEmail(fromHeader, subject, bodyText);
+    if (!parsed.amountPaise || parsed.direction === 'unknown') {
+      await env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(crypto.randomUUID(), userId, m.id, 'skipped_unparsed', now)
+        .run();
+      continue;
+    }
+
+    // Deduplicate by UTR reference when available
+    if (parsed.utrReference) {
+      const dupUtr = await env.DB.prepare('SELECT id FROM pending_transactions WHERE user_id = ? AND utr_reference = ?')
+        .bind(userId, parsed.utrReference)
+        .first();
+      if (dupUtr) {
+        await env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(crypto.randomUUID(), userId, m.id, 'duplicate_utr', now)
+          .run();
+        continue;
+      }
+    }
+
+    const pendingId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO pending_transactions
+         (id, user_id, email_message_id, amount_paise, direction, merchant, upi_id, suggested_category, bank_name, masked_account, utr_reference, status, parse_confidence, occurred_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`
+      ).bind(
+        pendingId, userId, m.id, parsed.amountPaise, parsed.direction, parsed.merchant,
+        parsed.upiId, parsed.suggestedCategory, parsed.bankName, parsed.maskedAccount,
+        parsed.utrReference, parsed.confidence, now, now, now
+      ),
+      env.DB.prepare(
+        `INSERT INTO notifications (id, user_id, category, title, body, action_url, is_read, created_at)
+         VALUES (?, ?, 'transaction', ?, ?, '/expenses', 0, ?)`
+      ).bind(
+        crypto.randomUUID(), userId,
+        `₹${parsed.amountPaise / 100} paid to ${parsed.merchant ?? 'Unknown'}`,
+        `Suggested category: ${parsed.suggestedCategory}${parsed.bankName ? ` · ${parsed.bankName}` : ''}`,
+        now
+      ),
+      env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(crypto.randomUUID(), userId, m.id, 'parsed', now),
+    ]);
+    added++;
+  }
+
+  await env.DB.prepare('UPDATE gmail_connections SET last_synced_at = ?, updated_at = ? WHERE user_id = ?')
+    .bind(now, now, userId)
+    .run();
+
+  return { added, skippedSensitive };
+}
+
+app.post('/api/gmail/sync', async (c) => {
+  const user = requireAuth(c);
+  if (user instanceof Response) return user;
+  const result = await syncUserGmail(c.env, user.id);
+  return c.json({ ok: true, data: result });
+});
+
 app.get('/api/gmail/callback', async (c) => {
   const code = c.req.query('code');
   const state = c.req.query('state');
   const expState = getCookie(c, 'orbit_gmail_state');
   const verifier = getCookie(c, 'orbit_gmail_verifier');
   const appUrl = c.env.APP_URL ?? new URL(c.req.url).origin;
-  if (!code || !state || state !== expState || !verifier) return c.redirect(`${appUrl}/expenses?gmail=error`);
+  if (!code || !state || state !== expState || !verifier) return c.redirect(`${appUrl}/settings?gmail=error`);
 
   const userId = state.split(':')[0];
   const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -846,24 +1035,51 @@ app.get('/api/gmail/callback', async (c) => {
     }),
   });
   const tokens = (await tokenRes.json().catch(() => ({}))) as { refresh_token?: string; access_token?: string };
-  if (!tokens.refresh_token || !tokens.access_token) return c.redirect(`${appUrl}/expenses?gmail=error`);
+  if (!tokens.refresh_token || !tokens.access_token) return c.redirect(`${appUrl}/settings?gmail=error`);
+
+  // Fetch actual connected Gmail address (never store anything else from profile)
+  let email = 'connected@gmail.com';
+  const uiRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    headers: { Authorization: `Bearer ${tokens.access_token}` },
+  });
+  if (uiRes.ok) {
+    const profile = (await uiRes.json()) as { email?: string };
+    if (profile.email) email = profile.email;
+  }
 
   const encrypted = await encryptSecret(tokens.refresh_token, c.env.ENCRYPTION_KEY ?? '');
   const now = nowIso();
   await c.env.DB.prepare(
     `INSERT INTO gmail_connections (id, user_id, email, encrypted_refresh_token, scope, is_active, created_at, updated_at)
-     VALUES (?, ?, 'connected@gmail.com', ?, 'https://www.googleapis.com/auth/gmail.readonly', 1, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET encrypted_refresh_token = excluded.encrypted_refresh_token, is_active = 1, updated_at = excluded.updated_at`
-  ).bind(crypto.randomUUID(), userId, encrypted, now, now).run();
+     VALUES (?, ?, ?, ?, 'https://www.googleapis.com/auth/gmail.readonly', 1, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, encrypted_refresh_token = excluded.encrypted_refresh_token, is_active = 1, updated_at = excluded.updated_at`
+  ).bind(crypto.randomUUID(), userId, email, encrypted, now, now).run();
 
   deleteCookie(c, 'orbit_gmail_state', { path: '/' });
   deleteCookie(c, 'orbit_gmail_verifier', { path: '/' });
-  return c.redirect(`${appUrl}/expenses?gmail=connected`);
+  return c.redirect(`${appUrl}/settings?gmail=connected`);
 });
 
 app.post('/api/gmail/disconnect', async (c) => {
   const user = requireAuth(c);
   if (user instanceof Response) return user;
+  const conn = await c.env.DB.prepare('SELECT encrypted_refresh_token FROM gmail_connections WHERE user_id = ?')
+    .bind(user.id)
+    .first<any>();
+
+  // Revoke token directly with Google before deleting locally
+  if (conn?.encrypted_refresh_token && (c.env.ENCRYPTION_KEY ?? '').length === 64) {
+    try {
+      const token = await decryptSecret(conn.encrypted_refresh_token, c.env.ENCRYPTION_KEY!);
+      await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      });
+    } catch {
+      // Still delete locally even if revocation network call fails
+    }
+  }
+
   await c.env.DB.prepare('DELETE FROM gmail_connections WHERE user_id = ?').bind(user.id).run();
   return c.json({ ok: true, data: { disconnected: true } });
 });
@@ -973,5 +1189,51 @@ export default {
       return app.fetch(request, env, ctx);
     }
     return env.ASSETS.fetch(request);
+  },
+
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(
+      (async () => {
+        // 1. Daily 6:00 PM IST (12:30 UTC) and 10:00 PM IST (16:30 UTC) reminder
+        // for any remaining unreviewed pending transactions.
+        if (controller.cron === '30 12 * * *' || controller.cron === '30 16 * * *') {
+          const slotLabel = controller.cron === '30 12 * * *' ? '6:00 PM' : '10:00 PM';
+          const counts = await env.DB.prepare(
+            `SELECT user_id, COUNT(*) AS cnt
+             FROM pending_transactions
+             WHERE status = 'pending'
+             GROUP BY user_id`
+          ).all<{ user_id: string; cnt: number }>();
+
+          const now = nowIso();
+          for (const row of counts.results ?? []) {
+            if (!row.cnt) continue;
+            await env.DB.prepare(
+              `INSERT INTO notifications (id, user_id, category, title, body, action_url, is_read, created_at)
+               VALUES (?, ?, 'transaction', ?, ?, '/expenses', 0, ?)`
+            )
+              .bind(
+                crypto.randomUUID(),
+                row.user_id,
+                `${slotLabel} Reminder: ${row.cnt} pending ${row.cnt === 1 ? 'transaction' : 'transactions'}`,
+                'Review and add or ignore your remaining transactions for today.',
+                now
+              )
+              .run();
+          }
+          return;
+        }
+
+        // 2. Every 15 minutes: poll connected Gmail accounts (allowlisted bank senders only)
+        const res = await env.DB.prepare('SELECT user_id FROM gmail_connections WHERE is_active = 1').all<{ user_id: string }>();
+        for (const row of res.results ?? []) {
+          try {
+            await syncUserGmail(env, row.user_id);
+          } catch {
+            // Never log sensitive email data
+          }
+        }
+      })()
+    );
   },
 };

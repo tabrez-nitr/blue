@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, Pencil, Receipt, X } from 'lucide-react';
+import { Check, Pencil, Plus, Receipt, X } from 'lucide-react';
 import { Button, Input } from './ui/primitives';
 import { apiFetch } from '@/lib/api';
 import { EXPENSE_CATEGORIES, formatINR, rupeesToPaise } from '@/lib/shared';
@@ -28,6 +28,7 @@ export interface PendingTxDTO {
 export function PendingExpenseToast() {
   const queryClient = useQueryClient();
   const hideFinancials = useUIStore((s) => s.hideFinancials);
+  const openQuickAdd = useUIStore((s) => s.openQuickAdd);
 
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -81,6 +82,61 @@ export function PendingExpenseToast() {
 
     void show();
   }, [active, hideFinancials]);
+
+  // Daily 6:00 PM & 10:00 PM IST reminder check for remaining pending transactions
+  useEffect(() => {
+    if (typeof window === 'undefined' || pending.length === 0) return;
+
+    const checkDailyReminder = async () => {
+      if (!('Notification' in window) || window.Notification.permission !== 'granted') return;
+      const now = new Date();
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        hour12: false,
+      }).formatToParts(now);
+
+      const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+      const dayKey = `${parts.find((p) => p.type === 'year')?.value}-${parts.find((p) => p.type === 'month')?.value}-${parts.find((p) => p.type === 'day')?.value}`;
+      const slot = hour === 18 ? '6pm' : hour === 22 ? '10pm' : null;
+      if (!slot) return;
+
+      const sentKey = `orbit-tx-reminder-${dayKey}-${slot}`;
+      if (localStorage.getItem(sentKey)) return;
+      localStorage.setItem(sentKey, '1');
+
+      const title = `${slot === '6pm' ? '6:00 PM' : '10:00 PM'} Reminder: ${pending.length} pending`;
+      const body = 'Tap to review or add your remaining transactions for today.';
+
+      try {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          await reg.showNotification(title, {
+            body,
+            icon: '/icons/icon-192.png',
+            badge: '/icons/icon-192.png',
+            tag: `orbit-reminder-${slot}`,
+            data: { url: '/expenses' },
+          });
+          return;
+        }
+      } catch {
+        // Fallback below
+      }
+      try {
+        new window.Notification(title, { body, icon: '/logo.png' });
+      } catch {
+        // Ignore unsupported environments
+      }
+    };
+
+    void checkDailyReminder();
+    const timer = window.setInterval(checkDailyReminder, 60_000);
+    return () => window.clearInterval(timer);
+  }, [pending.length]);
 
   const approveMutation = useMutation({
     mutationFn: async (item: PendingTxDTO) => {
@@ -194,7 +250,7 @@ export function PendingExpenseToast() {
             </div>
           ) : null}
 
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <Button
               size="sm"
               className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white"
@@ -218,6 +274,13 @@ export function PendingExpenseToast() {
               Ignore
             </Button>
           </div>
+          <button
+            type="button"
+            onClick={() => openQuickAdd('expense')}
+            className="w-full h-8 rounded-xl border border-dashed border-[var(--border)] hover:border-emerald-500/40 text-xs text-[var(--text-secondary)] hover:text-emerald-400 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" /> Add another transaction
+          </button>
         </motion.div>
       ) : null}
     </AnimatePresence>

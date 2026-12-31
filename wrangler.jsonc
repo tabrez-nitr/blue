@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "orbit",
+  "name": "blue",
   "main": "worker/src/index.ts",
   "compatibility_date": "2025-02-24",
   "assets": {
@@ -10,6 +10,7 @@
   },
   "vars": {
     "ENVIRONMENT": "production",
+    "APP_URL": "https://blue.04tabrez.workers.dev",
     "DEFAULT_TIMEZONE": "Asia/Kolkata",
     "DEFAULT_CURRENCY": "INR",
     "DEFAULT_YEAR": "2027"
@@ -24,11 +25,17 @@
   "observability": {
     "enabled": true
   },
+  "triggers": {
+    "crons": [
+      "*/15 * * * *",
+      "30 12 * * *",
+      "30 16 * * *"
+    ]
+  },
   "env": {
     "development": {
       "vars": {
         "ENVIRONMENT": "development",
-        "APP_URL": "http://localhost:8787",
         "DEFAULT_TIMEZONE": "Asia/Kolkata",
         "DEFAULT_CURRENCY": "INR",
         "DEFAULT_YEAR": "2027"

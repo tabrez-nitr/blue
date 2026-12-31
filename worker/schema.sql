@@ -168,6 +168,15 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read, created_at);
 
+CREATE TABLE IF NOT EXISTS processed_emails (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  processed_at TEXT NOT NULL,
+  UNIQUE(user_id, message_id)
+);
+
 CREATE TABLE IF NOT EXISTS gmail_connections (
   id TEXT PRIMARY KEY,
   user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,

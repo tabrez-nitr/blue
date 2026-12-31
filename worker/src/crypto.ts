@@ -91,3 +91,21 @@ export async function encryptSecret(plaintext: string, hexKey: string): Promise<
   );
   return `${base64Url(iv)}.${base64Url(new Uint8Array(ct))}`;
 }
+
+export async function decryptSecret(payload: string, hexKey: string): Promise<string> {
+  const [ivB64, ctB64] = payload.split('.');
+  if (!ivB64 || !ctB64) throw new Error('Invalid encrypted secret format');
+  const fromB64Url = (s: string) => {
+    const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+  const key = await crypto.subtle.importKey('raw', fromHex(hexKey), 'AES-GCM', false, ['decrypt']);
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: fromB64Url(ivB64) },
+    key,
+    fromB64Url(ctB64)
+  );
+  return new TextDecoder().decode(plain);
+}

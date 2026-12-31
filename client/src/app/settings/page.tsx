@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, LogOut, Mail, Sparkles } from 'lucide-react';
+import { Bell, LogOut, Mail, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { useOrbit } from '@/components/Providers';
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@/components/ui/primitives';
 import { apiFetch } from '@/lib/api';
@@ -52,6 +52,18 @@ export default function SettingsPage() {
   const disconnectMutation = useMutation({
     mutationFn: () => apiFetch('/api/gmail/disconnect', { method: 'POST' }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['gmail-status'] }),
+  });
+
+  const [syncResult, setSyncResult] = useState<string | null>(null);
+  const syncGmailMutation = useMutation({
+    mutationFn: () => apiFetch<{ added: number; skippedSensitive: number }>('/api/gmail/sync', { method: 'POST' }),
+    onSuccess: (res) => {
+      setSyncResult(`Checked inbox · ${res.added} new alert(s), ${res.skippedSensitive} sensitive email(s) skipped`);
+      queryClient.invalidateQueries({ queryKey: ['pending-transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['gmail-status'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+    onError: () => setSyncResult('Sync failed — check your Gmail connection.'),
   });
 
   const requestPushPermission = async () => {
@@ -153,6 +165,18 @@ export default function SettingsPage() {
               {alertPerm === 'granted' ? 'Alerts Enabled' : alertPerm === 'denied' ? 'Alerts Blocked' : 'Enable Alerts'}
             </Button>
 
+            {gmail?.connected ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => syncGmailMutation.mutate()}
+                disabled={syncGmailMutation.isPending}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncGmailMutation.isPending ? 'animate-spin' : ''}`} />
+                {syncGmailMutation.isPending ? 'Checking...' : 'Sync Gmail now'}
+              </Button>
+            ) : null}
+
             <Button
               size="sm"
               variant="secondary"
@@ -172,6 +196,23 @@ export default function SettingsPage() {
                 <Button size="sm" variant="secondary">Connect Gmail</Button>
               </a>
             ) : null}
+          </div>
+
+          {syncResult ? (
+            <p className="text-xs text-[var(--text-secondary)] font-mono-nums">{syncResult}</p>
+          ) : null}
+
+          <div className="rounded-xl bg-[var(--elevated)]/60 border border-[var(--border)] p-3.5 space-y-1.5 text-[11px] text-[var(--text-secondary)]">
+            <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Privacy Guarantees
+            </div>
+            <ul className="space-y-1 list-disc list-inside leading-relaxed">
+              <li>Read-only access (<code>gmail.readonly</code>) — can never send or delete emails.</li>
+              <li>Queries only official bank alert senders (HDFC, SBI, ICICI, Axis, Kotak).</li>
+              <li>Skips OTPs, CVVs, PINs, passwords, KYC, and statements immediately.</li>
+              <li>Never stores raw email bodies — only parsed amount, merchant &amp; masked account.</li>
+              <li>Refresh token encrypted with AES-GCM 256-bit and revoked with Google on disconnect.</li>
+            </ul>
           </div>
         </CardContent>
       </Card>

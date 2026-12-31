@@ -31,6 +31,31 @@ const BANK_SENDERS: Record<string, string> = {
   kotak: 'Kotak Mahindra Bank',
 };
 
+// Strict allowlist of official Indian bank alert senders queried from Gmail API.
+// Orbit NEVER searches or reads personal emails outside this list.
+export const BANK_SENDER_ALLOWLIST = [
+  'alerts@hdfcbank.net',
+  'onlinesbi@sbi.co.in',
+  'alerts@icicibank.com',
+  'alerts@axisbank.com',
+  'alerts@kotak.com',
+  'alerts@kotak.co.in',
+];
+
+// Hard blocklist: any email matching these sensitive keywords is skipped immediately
+// without extracting or storing any content.
+const SENSITIVE_CONTENT_RE =
+  /\b(otp|one[\s-]?time[\s-]?password|verification\s*code|security\s*code|cvv|mpin|pin\s*number|password|passcode|login\s*alert|e-?statement|account\s*statement|aadhaar|pan\s*card|kyc|income\s*tax|salary\s*slip)\b/i;
+
+export function isSensitiveEmail(subject: string, body: string): boolean {
+  return SENSITIVE_CONTENT_RE.test(`${subject}\n${body}`);
+}
+
+export function isAllowedBankSender(fromHeader: string): boolean {
+  const lower = fromHeader.toLowerCase();
+  return BANK_SENDER_ALLOWLIST.some((sender) => lower.includes(sender));
+}
+
 export const ANONYMIZED_SAMPLES: Array<[string, string, string]> = [
   ['alerts@hdfcbank.net', 'HDFC Bank: UPI Transaction Alert', 'Rs. 240.00 debited from A/c XX4821 towards Zomato on 31-12-26 via UPI Ref No 636512984512.'],
   ['onlinesbi@sbi.co.in', 'SBI Debit Alert', 'Your A/c XX1094 is debited by INR 185.00 on 31Dec26 towards Swiggy. UPI Ref: 636519874321.'],
