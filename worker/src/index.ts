@@ -11,7 +11,7 @@ import {
 } from './crypto';
 import {
   ANONYMIZED_SAMPLES,
-  BANK_SENDER_ALLOWLIST,
+  BANK_ALLOWED_DOMAINS,
   isAllowedBankSender,
   isSensitiveEmail,
   parseTransactionEmail,
@@ -840,31 +840,58 @@ app.get('/api/gmail/connect', async (c) => {
 // - Skips any email containing OTP / CVV / PIN / statement / KYC / password
 // - NEVER stores raw email subject or body in D1
 // - Creates pending_transactions only (never auto-approves)
-function extractPlainTextFromGmailPayload(payload: any): string {
-  if (!payload) return '';
-  if (payload.body?.data && (!payload.mimeType || payload.mimeType === 'text/plain')) {
-    try {
-      const b64 = String(payload.body.data).replace(/-/g, '+').replace(/_/g, '/');
-      return atob(b64);
-    } catch {
-      return '';
-    }
+function decodeBase64UrlUtf8(data: string): string {
+  try {
+    const b64 = data.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+    const bin = atob(b64 + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  } catch {
+    return '';
+  }
+}
+
+function stripHtmlToText(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+}
+
+function collectEmailTextParts(payload: any, plainParts: string[], htmlParts: string[]) {
+  if (!payload) return;
+  const mime = String(payload.mimeType ?? '').toLowerCase();
+  if (payload.body?.data) {
+    const decoded = decodeBase64UrlUtf8(String(payload.body.data));
+    if (mime === 'text/plain' || !mime) plainParts.push(decoded);
+    else if (mime === 'text/html') htmlParts.push(decoded);
   }
   if (Array.isArray(payload.parts)) {
     for (const part of payload.parts) {
-      if (part.mimeType === 'text/plain' && part.body?.data) {
-        try {
-          const b64 = String(part.body.data).replace(/-/g, '+').replace(/_/g, '/');
-          return atob(b64);
-        } catch {
-          continue;
-        }
-      }
-      const nested = extractPlainTextFromGmailPayload(part);
-      if (nested) return nested;
+      collectEmailTextParts(part, plainParts, htmlParts);
     }
   }
-  return '';
+}
+
+function extractTextFromGmailPayload(payload: any): string {
+  const plainParts: string[] = [];
+  const htmlParts: string[] = [];
+  collectEmailTextParts(payload, plainParts, htmlParts);
+  const plain = plainParts.join('\n').trim();
+  if (plain) return plain;
+  const html = htmlParts.join('\n').trim();
+  return html ? stripHtmlToText(html) : '';
 }
 
 async function ensureProcessedEmailsTable(db: D1Database) {
@@ -882,16 +909,19 @@ async function ensureProcessedEmailsTable(db: D1Database) {
     .run();
 }
 
-async function syncUserGmail(env: Env, userId: string): Promise<{ added: number; skippedSensitive: number }> {
+async function syncUserGmail(
+  env: Env,
+  userId: string
+): Promise<{ added: number; skippedSensitive: number; checked: number; error?: string }> {
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || (env.ENCRYPTION_KEY ?? '').length !== 64) {
-    return { added: 0, skippedSensitive: 0 };
+    return { added: 0, skippedSensitive: 0, checked: 0, error: 'Gmail OAuth or ENCRYPTION_KEY not configured.' };
   }
   await ensureProcessedEmailsTable(env.DB);
 
   const conn = await env.DB.prepare('SELECT * FROM gmail_connections WHERE user_id = ? AND is_active = 1')
     .bind(userId)
     .first<any>();
-  if (!conn) return { added: 0, skippedSensitive: 0 };
+  if (!conn) return { added: 0, skippedSensitive: 0, checked: 0, error: 'Gmail is not connected.' };
 
   const refreshToken = await decryptSecret(conn.encrypted_refresh_token, env.ENCRYPTION_KEY!);
   const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -904,74 +934,96 @@ async function syncUserGmail(env: Env, userId: string): Promise<{ added: number;
       grant_type: 'refresh_token',
     }),
   });
-  if (!tokenRes.ok) return { added: 0, skippedSensitive: 0 };
+  if (!tokenRes.ok) {
+    const errText = await tokenRes.text().catch(() => '');
+    return {
+      added: 0,
+      skippedSensitive: 0,
+      checked: 0,
+      error: `Google token refresh failed (${tokenRes.status}). Try disconnecting & reconnecting Gmail. ${errText.slice(0, 120)}`,
+    };
+  }
   const { access_token: accessToken } = (await tokenRes.json()) as { access_token?: string };
-  if (!accessToken) return { added: 0, skippedSensitive: 0 };
+  if (!accessToken) return { added: 0, skippedSensitive: 0, checked: 0, error: 'Missing Google access token.' };
 
-  // Strict sender allowlist query — never reads non-bank emails
-  const q = `from:(${BANK_SENDER_ALLOWLIST.join(' OR ')}) newer_than:7d`;
+  // Strict bank domain allowlist query — covers both .bank.in and legacy bank domains
+  const q = `from:(${BANK_ALLOWED_DOMAINS.join(' OR ')}) newer_than:7d`;
   const listRes = await fetch(
-    `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=15&q=${encodeURIComponent(q)}`,
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=20&q=${encodeURIComponent(q)}`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
-  if (!listRes.ok) return { added: 0, skippedSensitive: 0 };
+  if (!listRes.ok) {
+    const errText = await listRes.text().catch(() => '');
+    return {
+      added: 0,
+      skippedSensitive: 0,
+      checked: 0,
+      error: `Gmail API returned ${listRes.status}. Make sure Gmail API is enabled in Google Cloud Console. ${errText.slice(0, 120)}`,
+    };
+  }
   const listData = (await listRes.json()) as { messages?: Array<{ id: string }> };
   const messages = listData.messages ?? [];
 
   let added = 0;
   let skippedSensitive = 0;
+  let checked = 0;
   const now = nowIso();
 
   for (const m of messages) {
-    const already = await env.DB.prepare('SELECT id FROM processed_emails WHERE user_id = ? AND message_id = ?')
+    const already = await env.DB.prepare('SELECT id, status FROM processed_emails WHERE user_id = ? AND message_id = ?')
       .bind(userId, m.id)
-      .first();
-    if (already) continue;
+      .first<{ id: string; status: string }>();
+    // Allow re-checking previously unparsed emails after parser upgrades, but never re-add parsed/sensitive
+    if (already && already.status !== 'skipped_unparsed') continue;
 
     const msgRes = await fetch(
       `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}?format=full`,
       { headers: { Authorization: `Bearer ${accessToken}` } }
     );
     if (!msgRes.ok) continue;
+    checked++;
     const msg = (await msgRes.json()) as { payload?: any };
     const headers: Array<{ name: string; value: string }> = msg.payload?.headers ?? [];
     const fromHeader = headers.find((h) => h.name.toLowerCase() === 'from')?.value ?? '';
     const subject = headers.find((h) => h.name.toLowerCase() === 'subject')?.value ?? '';
 
     if (!isAllowedBankSender(fromHeader)) {
-      await env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
-        .bind(crypto.randomUUID(), userId, m.id, 'skipped_sender', now)
+      await env.DB.prepare('INSERT OR REPLACE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(already?.id ?? crypto.randomUUID(), userId, m.id, 'skipped_sender', now)
         .run();
       continue;
     }
 
-    const bodyText = extractPlainTextFromGmailPayload(msg.payload);
+    const bodyText = extractTextFromGmailPayload(msg.payload);
 
     // Hard sensitive-data guard: NEVER parse or store OTPs, CVVs, PINs, passwords, statements, KYC
     if (isSensitiveEmail(subject, bodyText)) {
       skippedSensitive++;
-      await env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
-        .bind(crypto.randomUUID(), userId, m.id, 'skipped_sensitive', now)
+      await env.DB.prepare('INSERT OR REPLACE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(already?.id ?? crypto.randomUUID(), userId, m.id, 'skipped_sensitive', now)
         .run();
       continue;
     }
 
     const parsed = parseTransactionEmail(fromHeader, subject, bodyText);
     if (!parsed.amountPaise || parsed.direction === 'unknown') {
-      await env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
-        .bind(crypto.randomUUID(), userId, m.id, 'skipped_unparsed', now)
+      await env.DB.prepare('INSERT OR REPLACE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(already?.id ?? crypto.randomUUID(), userId, m.id, 'skipped_unparsed', now)
         .run();
       continue;
     }
 
-    // Deduplicate by UTR reference when available
+    // Deduplicate by UTR reference across both pending and approved transactions
     if (parsed.utrReference) {
-      const dupUtr = await env.DB.prepare('SELECT id FROM pending_transactions WHERE user_id = ? AND utr_reference = ?')
+      const dupPending = await env.DB.prepare('SELECT id FROM pending_transactions WHERE user_id = ? AND utr_reference = ?')
         .bind(userId, parsed.utrReference)
         .first();
-      if (dupUtr) {
-        await env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
-          .bind(crypto.randomUUID(), userId, m.id, 'duplicate_utr', now)
+      const dupTx = await env.DB.prepare('SELECT id FROM transactions WHERE user_id = ? AND reference = ? AND deleted_at IS NULL')
+        .bind(userId, parsed.utrReference)
+        .first();
+      if (dupPending || dupTx) {
+        await env.DB.prepare('INSERT OR REPLACE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(already?.id ?? crypto.randomUUID(), userId, m.id, 'duplicate_utr', now)
           .run();
         continue;
       }
@@ -997,8 +1049,8 @@ async function syncUserGmail(env: Env, userId: string): Promise<{ added: number;
         `Suggested category: ${parsed.suggestedCategory}${parsed.bankName ? ` · ${parsed.bankName}` : ''}`,
         now
       ),
-      env.DB.prepare('INSERT OR IGNORE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
-        .bind(crypto.randomUUID(), userId, m.id, 'parsed', now),
+      env.DB.prepare('INSERT OR REPLACE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(already?.id ?? crypto.randomUUID(), userId, m.id, 'parsed', now),
     ]);
     added++;
   }
@@ -1007,7 +1059,7 @@ async function syncUserGmail(env: Env, userId: string): Promise<{ added: number;
     .bind(now, now, userId)
     .run();
 
-  return { added, skippedSensitive };
+  return { added, skippedSensitive, checked };
 }
 
 app.post('/api/gmail/sync', async (c) => {

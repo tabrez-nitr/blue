@@ -26,42 +26,63 @@ const CATEGORY_RULES: Array<[RegExp, string]> = [
 const BANK_SENDERS: Record<string, string> = {
   hdfcbank: 'HDFC Bank',
   'sbi.co.in': 'SBI',
+  'sbi.bank.in': 'SBI',
   icicibank: 'ICICI Bank',
   axisbank: 'Axis Bank',
   kotak: 'Kotak Mahindra Bank',
 };
 
-// Strict allowlist of official Indian bank alert senders queried from Gmail API.
-// Orbit NEVER searches or reads personal emails outside this list.
-export const BANK_SENDER_ALLOWLIST = [
-  'alerts@hdfcbank.net',
-  'onlinesbi@sbi.co.in',
-  'alerts@icicibank.com',
-  'alerts@axisbank.com',
-  'alerts@kotak.com',
-  'alerts@kotak.co.in',
+// Official Indian bank domains (supports both legacy .net/.com/.co.in and RBI .bank.in domains)
+export const BANK_ALLOWED_DOMAINS = [
+  'hdfcbank.net',
+  'hdfcbank.bank.in',
+  'sbi.co.in',
+  'sbi.bank.in',
+  'icicibank.com',
+  'icicibank.bank.in',
+  'axisbank.com',
+  'axisbank.bank.in',
+  'kotak.com',
+  'kotak.co.in',
+  'kotak.bank.in',
 ];
 
-// Hard blocklist: any email matching these sensitive keywords is skipped immediately
-// without extracting or storing any content.
-const SENSITIVE_CONTENT_RE =
-  /\b(otp|one[\s-]?time[\s-]?password|verification\s*code|security\s*code|cvv|mpin|pin\s*number|password|passcode|login\s*alert|e-?statement|account\s*statement|aadhaar|pan\s*card|kyc|income\s*tax|salary\s*slip)\b/i;
+// Kept for backward compatibility
+export const BANK_SENDER_ALLOWLIST = BANK_ALLOWED_DOMAINS;
+
+const SENSITIVE_SUBJECT_RE =
+  /\b(otp|one[\s-]?time[\s-]?password|verification\s*code|security\s*code|cvv|mpin|password|passcode|login\s*alert|e-?statement|account\s*statement|aadhaar|pan\s*card|kyc|income\s*tax|salary\s*slip)\b/i;
+
+const SENSITIVE_DELIVERY_RE =
+  /(?:your|the|use)\s+(?:otp|one[\s-]?time[\s-]?password|verification\s*code|security\s*code|mpin|pin|passcode)\s*(?:is|:)/i;
+
+const TRANSACTION_VERB_RE = /\b(debited|credited|paid to|spent|withdrawn|sent to|received from|upi\s*txn|upi\s*transaction)\b/i;
 
 export function isSensitiveEmail(subject: string, body: string): boolean {
-  return SENSITIVE_CONTENT_RE.test(`${subject}\n${body}`);
+  if (SENSITIVE_SUBJECT_RE.test(subject)) return true;
+  if (SENSITIVE_DELIVERY_RE.test(body)) return true;
+  // If email is NOT a transaction alert at all and mentions KYC/statements/password, skip it
+  if (!TRANSACTION_VERB_RE.test(`${subject}\n${body}`) && SENSITIVE_SUBJECT_RE.test(body)) {
+    return true;
+  }
+  return false;
 }
 
 export function isAllowedBankSender(fromHeader: string): boolean {
-  const lower = fromHeader.toLowerCase();
-  return BANK_SENDER_ALLOWLIST.some((sender) => lower.includes(sender));
+  // Extract email inside <...> if present to prevent display-name spoofing
+  const emailMatch = fromHeader.match(/<([^>]+)>/) ?? fromHeader.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+)/);
+  const email = (emailMatch ? emailMatch[1] : fromHeader).trim().toLowerCase();
+  const domain = email.split('@')[1] ?? '';
+  if (!domain) return false;
+  return BANK_ALLOWED_DOMAINS.some((allowed) => domain === allowed || domain.endsWith(`.${allowed}`));
 }
 
 export const ANONYMIZED_SAMPLES: Array<[string, string, string]> = [
+  ['alerts@hdfcbank.bank.in', 'You have done a UPI txn. Check details!', 'Rs.10.00 is debited from your account ending 8114 towards VPA ******5384@ybl (Sample Merchant) on 31-12-26. UPI transaction reference no.: 568317659115.'],
   ['alerts@hdfcbank.net', 'HDFC Bank: UPI Transaction Alert', 'Rs. 240.00 debited from A/c XX4821 towards Zomato on 31-12-26 via UPI Ref No 636512984512.'],
   ['onlinesbi@sbi.co.in', 'SBI Debit Alert', 'Your A/c XX1094 is debited by INR 185.00 on 31Dec26 towards Swiggy. UPI Ref: 636519874321.'],
   ['alerts@icicibank.com', 'ICICI Bank Transaction Alert', 'INR 499.00 spent on ICICI Card XX7712 at Spotify on 31-Dec-2026. Ref No 636522119988.'],
   ['alerts@axisbank.com', 'Axis Bank: INR 120.00 Debited', 'Rs 120.00 debited from A/c XX3309 paid to Uber India via UPI. UTR 636544556677.'],
-  ['alerts@kotak.com', 'Kotak Bank UPI Alert', 'Rs. 320.00 debited from A/c XX9901 towards Blinkit on 31-12-26. Ref 636588990011.'],
 ];
 
 export function parseTransactionEmail(sender: string, subject: string, body: string): ParsedTx {
@@ -79,13 +100,17 @@ export function parseTransactionEmail(sender: string, subject: string, body: str
   const amtMatch = combined.match(/(?:Rs\.?|INR|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i);
   const amountPaise = amtMatch ? Math.round(Number.parseFloat(amtMatch[1].replace(/,/g, '')) * 100) : null;
 
-  const upiMatch = combined.match(/([a-zA-Z0-9._-]+@[a-zA-Z]{2,})/);
+  const upiMatch = combined.match(/([a-zA-Z0-9.*_-]+@[a-zA-Z0-9.-]{2,})/);
   const upiId = upiMatch ? upiMatch[1] : null;
 
-  const utrMatch = combined.match(/(?:UPI\s*Ref(?:\s*No\.?)?|UTR|Ref(?:erence)?\s*(?:No\.?|#)?)\s*[:\-]?\s*([A-Z0-9]{8,22})/i);
+  const utrMatch = combined.match(
+    /(?:UPI\s*(?:transaction\s*)?ref(?:erence)?\s*(?:no\.?|#)?|UTR|Ref(?:erence)?\s*(?:No\.?|#)?)\s*[:.\-]*\s*([A-Z0-9]{8,22})/i
+  );
   const utrReference = utrMatch ? utrMatch[1] : null;
 
-  const accMatch = combined.match(/(?:A\/c|Account|Card)\s*(?:no\.?|ending\s*with|xx+|\*+)?\s*([xX*]*\d{3,4})/i);
+  const accMatch = combined.match(
+    /(?:A\/c|Account|Card)\s*(?:no\.?|ending(?:\s+with)?|xx+|\*+)?\s*([xX*]*\d{3,4})/i
+  );
   const maskedAccount = accMatch ? `XX${accMatch[1].slice(-4)}` : null;
 
   const failed = /failed|declined|unsuccessful|reversed/.test(lower);
@@ -97,11 +122,26 @@ export function parseTransactionEmail(sender: string, subject: string, body: str
     ? 'credit'
     : 'unknown';
 
-  const merchMatch =
-    direction === 'credit' || direction === 'refund'
-      ? combined.match(/\bfrom\s+([A-Za-z0-9][A-Za-z0-9 &.'\-]{1,40}?)(?:\s+(?:on|via|ref|upi|utr|dated|avl|\.)|$)/i)
-      : combined.match(/\b(?:to|at|towards)\s+([A-Za-z0-9][A-Za-z0-9 &.'\-]{1,40}?)(?:\s+(?:on|via|ref|upi|utr|dated|avl|info|\.)|$)/i);
-  const merchant = merchMatch ? merchMatch[1].trim().replace(/[.,\-\s]+$/, '') : upiId ? upiId.split('@')[0] : null;
+  // Prefer human-readable name in parentheses after VPA, e.g. "VPA ******5384@ybl (Bhagirathi sahoo)"
+  let merchant: string | null = null;
+  const vpaParenMatch = combined.match(/\bVPA\s+[a-zA-Z0-9.*_-]+@[a-zA-Z0-9.-]+\s*\(([^)]{2,60})\)/i);
+  if (vpaParenMatch) {
+    merchant = vpaParenMatch[1].trim();
+  }
+
+  if (!merchant) {
+    const merchMatch =
+      direction === 'credit' || direction === 'refund'
+        ? combined.match(/\bfrom\s+([A-Za-z0-9*][A-Za-z0-9* &.'\-@]{1,50}?)(?:\s+(?:on|via|ref|upi|utr|dated|avl|\.)|$)/i)
+        : combined.match(/\b(?:to|at|towards)\s+(?:VPA\s+)?([A-Za-z0-9*][A-Za-z0-9* &.'\-@]{1,50}?)(?:\s+(?:on|via|ref|upi|utr|dated|avl|info|\.)|$)/i);
+    if (merchMatch) {
+      merchant = merchMatch[1].trim().replace(/[.,\-\s]+$/, '');
+    }
+  }
+
+  if (!merchant && upiId) {
+    merchant = upiId.split('@')[0];
+  }
 
   let suggestedCategory = 'Other';
   for (const [regex, cat] of CATEGORY_RULES) {

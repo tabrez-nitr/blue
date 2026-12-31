@@ -35,17 +35,19 @@ MERCHANT_CATEGORY_RULES: list[tuple[re.Pattern[str], str]] = [
 SUPPORTED_BANK_SENDERS: dict[str, str] = {
     "hdfcbank": "HDFC Bank",
     "sbi.co.in": "SBI",
+    "sbi.bank.in": "SBI",
     "icicibank": "ICICI Bank",
     "axisbank": "Axis Bank",
     "kotak": "Kotak Mahindra Bank",
 }
 
 AMOUNT_RE = re.compile(r"(?:Rs\.?|INR|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)", re.I)
-UPI_ID_RE = re.compile(r"([a-zA-Z0-9._-]+@[a-zA-Z]{2,})")
-UTR_RE = re.compile(r"(?:UPI\s*Ref(?:\s*No\.?)?|UTR|Ref(?:erence)?\s*(?:No\.?|#)?)\s*[:\-]?\s*([A-Z0-9]{8,22})", re.I)
-MASKED_ACC_RE = re.compile(r"(?:A/c|Account|Card)\s*(?:no\.?|ending\s*with|xx+|\*+)?\s*([xX*]*\d{3,4})", re.I)
-MERCHANT_TO_RE = re.compile(r"\b(?:to|at|towards)\s+([A-Za-z0-9][A-Za-z0-9 &.'\-]{1,40}?)(?:\s+(?:on|via|ref|upi|utr|dated|avl|info|\.)|$)", re.I)
-MERCHANT_FROM_RE = re.compile(r"\b(?:from)\s+([A-Za-z0-9][A-Za-z0-9 &.'\-]{1,40}?)(?:\s+(?:on|via|ref|upi|utr|dated|avl|\.)|$)", re.I)
+UPI_ID_RE = re.compile(r"([a-zA-Z0-9.*_-]+@[a-zA-Z0-9.-]{2,})")
+UTR_RE = re.compile(r"(?:UPI\s*(?:transaction\s*)?ref(?:erence)?\s*(?:no\.?|#)?|UTR|Ref(?:erence)?\s*(?:No\.?|#)?)\s*[:.\-]*\s*([A-Z0-9]{8,22})", re.I)
+MASKED_ACC_RE = re.compile(r"(?:A/c|Account|Card)\s*(?:no\.?|ending(?:\s+with)?|xx+|\*+)?\s*([xX*]*\d{3,4})", re.I)
+VPA_PAREN_MERCHANT_RE = re.compile(r"\bVPA\s+[a-zA-Z0-9.*_-]+@[a-zA-Z0-9.-]+\s*\(([^)]{2,60})\)", re.I)
+MERCHANT_TO_RE = re.compile(r"\b(?:to|at|towards)\s+(?:VPA\s+)?([A-Za-z0-9*][A-Za-z0-9* &.'\-@]{1,50}?)(?:\s+(?:on|via|ref|upi|utr|dated|avl|info|\.)|$)", re.I)
+MERCHANT_FROM_RE = re.compile(r"\b(?:from)\s+([A-Za-z0-9*][A-Za-z0-9* &.'\-@]{1,50}?)(?:\s+(?:on|via|ref|upi|utr|dated|avl|\.)|$)", re.I)
 
 
 @dataclass
@@ -121,9 +123,12 @@ def parse_transaction_email(sender: str, subject: str, body: str) -> ParsedTrans
         direction = "unknown"
         flags.append("unknown_direction")
 
-    # Merchant extraction
+    # Merchant extraction (prefer human-readable name in parentheses after VPA)
     merchant: str | None = None
-    if direction in ("debit", "unknown"):
+    vpa_paren = VPA_PAREN_MERCHANT_RE.search(combined)
+    if vpa_paren:
+        merchant = vpa_paren.group(1).strip()
+    elif direction in ("debit", "unknown"):
         m = MERCHANT_TO_RE.search(combined)
         if m:
             merchant = m.group(1).strip(" .,-")

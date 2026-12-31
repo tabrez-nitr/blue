@@ -59,14 +59,24 @@ export default function SettingsPage() {
 
   const [syncResult, setSyncResult] = useState<string | null>(null);
   const syncGmailMutation = useMutation({
-    mutationFn: () => apiFetch<{ added: number; skippedSensitive: number }>('/api/gmail/sync', { method: 'POST' }),
+    mutationFn: () =>
+      apiFetch<{ added: number; skippedSensitive: number; checked?: number; error?: string }>('/api/gmail/sync', {
+        method: 'POST',
+      }),
     onSuccess: (res) => {
-      setSyncResult(`Checked inbox · ${res.added} new alert(s), ${res.skippedSensitive} sensitive email(s) skipped`);
+      if (res.error) {
+        setSyncResult(res.error);
+      } else {
+        setSyncResult(
+          `Checked ${res.checked ?? 0} bank email(s) · ${res.added} new alert(s), ${res.skippedSensitive} sensitive skipped`
+        );
+      }
       queryClient.invalidateQueries({ queryKey: ['pending-transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
       queryClient.invalidateQueries({ queryKey: ['gmail-status'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
-    onError: () => setSyncResult('Sync failed — check your Gmail connection.'),
+    onError: (err: Error) => setSyncResult(err.message || 'Sync failed — check your Gmail connection.'),
   });
 
   const requestPushPermission = async () => {
