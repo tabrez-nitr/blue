@@ -1,13 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, Pencil, Plus, Receipt, X } from 'lucide-react';
 import { Button, Input } from './ui/primitives';
 import { apiFetch } from '@/lib/api';
 import { EXPENSE_CATEGORIES, formatINR, rupeesToPaise } from '@/lib/shared';
-import { playNotificationTone } from '@/lib/sound';
 import { useUIStore } from '@/stores/uiStore';
 
 export interface PendingTxDTO {
@@ -30,7 +29,6 @@ export function PendingExpenseToast() {
   const queryClient = useQueryClient();
   const hideFinancials = useUIStore((s) => s.hideFinancials);
   const openQuickAdd = useUIStore((s) => s.openQuickAdd);
-  const notificationTone = useUIStore((s) => s.notificationTone);
 
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -38,27 +36,46 @@ export function PendingExpenseToast() {
   const [editMerchant, setEditMerchant] = useState('');
   const [editCategory, setEditCategory] = useState<string>(EXPENSE_CATEGORIES[0]);
 
-  const { data: pending = [] } = useQuery<PendingTxDTO[]>({
+  const { data: pending = [], isFetchedAfterMount } = useQuery<PendingTxDTO[]>({
     queryKey: ['pending-transactions'],
     queryFn: () => apiFetch('/api/pending-transactions'),
     refetchInterval: 30_000,
   });
 
   const active = pending.find((p) => !dismissedIds.has(p.id)) ?? null;
+  const initializedRef = useRef(false);
 
-  // Trigger native phone/OS notification via ServiceWorkerRegistration (required on Android/iOS)
-  // with fallback to window.Notification on desktop browsers that support it.
+  // Play tone & notify ONLY when a brand-new pending transaction arrives (never on app launch)
   useEffect(() => {
-    if (!active || typeof window === 'undefined' || !('Notification' in window)) return;
-    if (window.Notification.permission !== 'granted') return;
+    if (typeof window === 'undefined' || !isFetchedAfterMount) return;
 
-    const seenKey = `orbit-notif-${active.id}`;
-    if (sessionStorage.getItem(seenKey)) return;
-    sessionStorage.setItem(seenKey, '1');
+    const STORAGE_KEY = 'orbit-notified-tx-ids';
+    let seenIds: string[] = [];
+    try {
+      seenIds = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    } catch {
+      seenIds = [];
+    }
+    const seenSet = new Set(seenIds);
+
+    // First fetch right after opening the app: mark existing pending items silently
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      if (pending.length > 0) {
+        const merged = Array.from(new Set([...seenIds, ...pending.map((p) => p.id)])).slice(-100);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      }
+      return;
+    }
+
+    if (!active || seenSet.has(active.id)) return;
+    seenSet.add(active.id);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(seenSet).slice(-100)));
 
     const title = `${formatINR(active.amountPaise ?? 0, { hideAmount: hideFinancials })} paid to ${active.merchant}`;
     const body = `Suggested category: ${active.suggestedCategory}`;
-    playNotificationTone(notificationTone);
+
+    if (!('Notification' in window) || window.Notification.permission !== 'granted') return;
 
     const show = async () => {
       try {
@@ -84,7 +101,7 @@ export function PendingExpenseToast() {
     };
 
     void show();
-  }, [active, hideFinancials, notificationTone]);
+  }, [active, pending, isFetchedAfterMount, hideFinancials]);
 
   // Daily 6:00 PM & 10:00 PM IST reminder check for remaining pending transactions
   useEffect(() => {
@@ -113,7 +130,6 @@ export function PendingExpenseToast() {
 
       const title = `${slot === '6pm' ? '6:00 PM' : '10:00 PM'} Reminder: ${pending.length} pending`;
       const body = 'Tap to review or add your remaining transactions for today.';
-      playNotificationTone(notificationTone);
 
       try {
         if ('serviceWorker' in navigator) {
@@ -140,7 +156,7 @@ export function PendingExpenseToast() {
     void checkDailyReminder();
     const timer = window.setInterval(checkDailyReminder, 60_000);
     return () => window.clearInterval(timer);
-  }, [pending.length, notificationTone]);
+  }, [pending.length]);
 
   const approveMutation = useMutation({
     mutationFn: async (item: PendingTxDTO) => {

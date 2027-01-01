@@ -3,9 +3,10 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CalendarDays, Check, HandCoins, Inbox, Pencil, Plus, SlidersHorizontal, Trash2, Wallet, X } from 'lucide-react';
+import { CalendarDays, Check, HandCoins, Inbox, Pencil, PieChart, Plus, SlidersHorizontal, Trash2, Wallet, X } from 'lucide-react';
 import { Badge, Button, Card, CardHeader, CardTitle, EmptyState, Input } from '@/components/ui/primitives';
 import { LendingSection } from '@/components/LendingSection';
+import { ExpenseCategoryChart } from '@/components/ExpenseCategoryChart';
 import { apiFetch } from '@/lib/api';
 import { EXPENSE_CATEGORIES, formatDisplayDate, formatINR, rupeesToPaise } from '@/lib/shared';
 import { useUIStore } from '@/stores/uiStore';
@@ -52,9 +53,11 @@ export default function ExpensesPage() {
 
   const [section, setSection] = useState<'expenses' | 'lending'>('expenses');
   const [filterOpen, setFilterOpen] = useState(false);
+  const [chartOpen, setChartOpen] = useState(false);
   const [preset, setPreset] = useState<DatePreset>('all');
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<TxItem | null>(null);
   const [editType, setEditType] = useState<'expense' | 'income' | 'transfer' | 'refund'>('expense');
@@ -92,7 +95,7 @@ export default function ExpensesPage() {
 
   const hasDateFilter = Boolean(fromDate || toDate);
 
-  const filteredTransactions = useMemo(() => {
+  const dateFilteredTransactions = useMemo(() => {
     if (!fromDate && !toDate) return data;
     return data.filter((tx) => {
       const d = tx.occurredAt?.slice(0, 10) ?? '';
@@ -102,6 +105,11 @@ export default function ExpensesPage() {
       return true;
     });
   }, [data, fromDate, toDate]);
+
+  const filteredTransactions = useMemo(() => {
+    if (!selectedCategory) return dateFilteredTransactions;
+    return dateFilteredTransactions.filter((tx) => tx.category === selectedCategory);
+  }, [dateFilteredTransactions, selectedCategory]);
 
   const summary = useMemo(() => {
     let spentPaise = 0;
@@ -205,6 +213,15 @@ export default function ExpensesPage() {
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 Filter
                 {hasDateFilter ? <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> : null}
+              </Button>
+              <Button
+                size="sm"
+                variant={chartOpen ? 'secondary' : 'outline'}
+                onClick={() => setChartOpen((v) => !v)}
+                className={cn(chartOpen && 'border-emerald-500/40 text-emerald-400')}
+              >
+                <PieChart className="h-3.5 w-3.5" />
+                Graph
               </Button>
               <Button size="sm" onClick={() => openQuickAdd('expense')}>
                 <Plus className="h-4 w-4" /> Log Transaction
@@ -363,6 +380,26 @@ export default function ExpensesPage() {
           </div>
         </Card>
       ) : null}
+
+      {/* Collapsible Category Spending Graph (synced with active date filter) */}
+      <AnimatePresence initial={false}>
+        {chartOpen ? (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <ExpenseCategoryChart
+              transactions={dateFilteredTransactions}
+              hideFinancials={hideFinancials}
+              selectedCategory={selectedCategory}
+              onSelectCategory={setSelectedCategory}
+            />
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       {/* Transactions List */}
       {!isLoading && filteredTransactions.length === 0 ? (

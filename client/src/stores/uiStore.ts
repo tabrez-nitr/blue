@@ -3,7 +3,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { ThemeMode } from '@/lib/shared';
-import type { NotificationTone } from '@/lib/sound';
 
 export type QuickAddTab = 'expense' | 'target' | 'thought' | 'event';
 
@@ -15,7 +14,6 @@ interface UIState {
   quickAddTab: QuickAddTab;
   isOnline: boolean;
   hideFinancials: boolean;
-  notificationTone: NotificationTone;
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -25,7 +23,6 @@ interface UIState {
   closeQuickAdd: () => void;
   setOnline: (online: boolean) => void;
   toggleHideFinancials: () => void;
-  setNotificationTone: (tone: NotificationTone) => void;
 }
 
 export function applyThemeToDom(theme: ThemeMode) {
@@ -45,7 +42,6 @@ export const useUIStore = create<UIState>()(
       quickAddTab: 'expense',
       isOnline: true,
       hideFinancials: false,
-      notificationTone: 'chime',
 
       setTheme: (theme) => {
         applyThemeToDom(theme);
@@ -62,7 +58,6 @@ export const useUIStore = create<UIState>()(
       closeQuickAdd: () => set({ quickAddOpen: false }),
       setOnline: (isOnline) => set({ isOnline }),
       toggleHideFinancials: () => set((s) => ({ hideFinancials: !s.hideFinancials })),
-      setNotificationTone: (notificationTone) => set({ notificationTone }),
     }),
     {
       name: 'orbit-ui-prefs',
@@ -70,7 +65,6 @@ export const useUIStore = create<UIState>()(
         theme: s.theme,
         sidebarCollapsed: s.sidebarCollapsed,
         hideFinancials: s.hideFinancials,
-        notificationTone: s.notificationTone,
       }),
     }
   )

@@ -3,12 +3,11 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, LogOut, Mail, RefreshCw, ShieldCheck, Sparkles, Volume2 } from 'lucide-react';
+import { Bell, LogOut, Mail, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { useOrbit } from '@/components/Providers';
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@/components/ui/primitives';
 import { apiFetch } from '@/lib/api';
 import { clearPrivateLocalData } from '@/lib/db';
-import { NOTIFICATION_TONES, playNotificationTone, type NotificationTone } from '@/lib/sound';
 import { useUIStore } from '@/stores/uiStore';
 import type { ThemeMode } from '@/lib/shared';
 
@@ -21,14 +20,27 @@ interface GmailStatusDTO {
   devSimulationEnabled: boolean;
 }
 
+interface PushStatusDTO {
+  configured: boolean;
+  publicKey: string | null;
+  subscribedDevices: number;
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+  return outputArray;
+}
+
 export default function SettingsPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { user, settings, updateSettings, clearAuth } = useOrbit();
   const theme = useUIStore((s) => s.theme);
   const setTheme = useUIStore((s) => s.setTheme);
-  const notificationTone = useUIStore((s) => s.notificationTone);
-  const setNotificationTone = useUIStore((s) => s.setNotificationTone);
   const [signingOut, setSigningOut] = useState(false);
   const [alertPerm, setAlertPerm] = useState<string>('default');
 
@@ -42,6 +54,14 @@ export default function SettingsPage() {
     queryKey: ['gmail-status'],
     queryFn: () => apiFetch('/api/gmail/status'),
   });
+
+  const { data: pushInfo } = useQuery<PushStatusDTO>({
+    queryKey: ['push-status'],
+    queryFn: () => apiFetch('/api/push/vapid-key'),
+    retry: false,
+  });
+
+  const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
 
   const simulateMutation = useMutation({
     mutationFn: () => apiFetch('/api/pending-transactions/simulate', { method: 'POST' }),
@@ -80,11 +100,59 @@ export default function SettingsPage() {
   });
 
   const requestPushPermission = async () => {
-    if (typeof window !== 'undefined' && 'Notification' in window) {
-      const result = await window.Notification.requestPermission();
-      setAlertPerm(result);
+    setPushStatusMsg(null);
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setPushStatusMsg('Notifications are not supported on this browser.');
+      return;
+    }
+    const result = await window.Notification.requestPermission();
+    setAlertPerm(result);
+    if (result !== 'granted') return;
+
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      setPushStatusMsg('Browser alerts enabled (background push requires PWA install).');
+      return;
+    }
+    if (!pushInfo?.configured || !pushInfo.publicKey) {
+      setPushStatusMsg('Browser alerts enabled. Add VAPID keys on Cloudflare for closed-app push.');
+      return;
+    }
+
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(pushInfo.publicKey) as unknown as BufferSource,
+        });
+      }
+      const json = sub.toJSON();
+      await apiFetch('/api/push/subscribe', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: json.endpoint,
+          keys: json.keys,
+          deviceLabel: navigator.userAgent.slice(0, 60),
+        }),
+      });
+      queryClient.invalidateQueries({ queryKey: ['push-status'] });
+      setPushStatusMsg('Background push enabled — alerts work even when Orbit is closed.');
+    } catch (err) {
+      setPushStatusMsg(err instanceof Error ? err.message : 'Failed to subscribe to background push.');
     }
   };
+
+  const testBgPushMutation = useMutation({
+    mutationFn: () => apiFetch<{ sent: number; failed: number }>('/api/push/test', { method: 'POST' }),
+    onSuccess: (res) =>
+      setPushStatusMsg(
+        res.sent > 0
+          ? `Sent background push to ${res.sent} device(s).`
+          : 'No subscribed devices yet — tap Enable Alerts first.'
+      ),
+    onError: (err: Error) => setPushStatusMsg(err.message),
+  });
 
   if (!user) return null;
 
@@ -175,8 +243,25 @@ export default function SettingsPage() {
               onClick={requestPushPermission}
             >
               <Bell className="h-3.5 w-3.5" />
-              {alertPerm === 'granted' ? 'Alerts Enabled' : alertPerm === 'denied' ? 'Alerts Blocked' : 'Enable Alerts'}
+              {pushInfo?.subscribedDevices
+                ? `Background Push (${pushInfo.subscribedDevices})`
+                : alertPerm === 'granted'
+                ? 'Re-sync Push'
+                : alertPerm === 'denied'
+                ? 'Alerts Blocked'
+                : 'Enable Alerts'}
             </Button>
+
+            {pushInfo?.configured ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => testBgPushMutation.mutate()}
+                disabled={testBgPushMutation.isPending}
+              >
+                {testBgPushMutation.isPending ? 'Pushing...' : 'Test Background Push'}
+              </Button>
+            ) : null}
 
             {gmail?.connected ? (
               <Button
@@ -211,40 +296,12 @@ export default function SettingsPage() {
             ) : null}
           </div>
 
+          {pushStatusMsg ? (
+            <p className="text-xs text-emerald-400 font-mono-nums">{pushStatusMsg}</p>
+          ) : null}
           {syncResult ? (
             <p className="text-xs text-[var(--text-secondary)] font-mono-nums">{syncResult}</p>
           ) : null}
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]/60">
-            <div>
-              <p className="text-sm font-medium">Notification Tone</p>
-              <p className="text-xs text-[var(--text-muted)]">Plays for new bank alerts and 6 PM / 10 PM reminders while Orbit is open.</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <select
-                value={notificationTone}
-                onChange={(e) => {
-                  const next = e.target.value as NotificationTone;
-                  setNotificationTone(next);
-                  playNotificationTone(next);
-                }}
-                className="h-9 px-3 rounded-[10px] bg-[var(--elevated)] border border-[var(--border)] text-sm"
-              >
-                {NOTIFICATION_TONES.map((t) => (
-                  <option key={t.value} value={t.value}>{t.label}</option>
-                ))}
-              </select>
-              <Button
-                size="icon"
-                variant="secondary"
-                onClick={() => playNotificationTone(notificationTone)}
-                aria-label="Preview notification tone"
-                title="Preview tone"
-              >
-                <Volume2 className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
 
           <div className="rounded-xl bg-[var(--elevated)]/60 border border-[var(--border)] p-3.5 space-y-1.5 text-[11px] text-[var(--text-secondary)]">
             <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">

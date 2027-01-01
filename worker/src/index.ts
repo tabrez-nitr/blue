@@ -27,6 +27,7 @@ import {
   getYearProgress,
   nowIso,
 } from './utils';
+import { sendWebPush } from './webPush';
 
 interface Env {
   ASSETS: Fetcher;
@@ -37,6 +38,9 @@ interface Env {
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   ENCRYPTION_KEY?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
 }
 
 interface AuthUser {
@@ -1030,6 +1034,8 @@ async function syncUserGmail(
     }
 
     const pendingId = crypto.randomUUID();
+    const alertTitle = `₹${parsed.amountPaise / 100} paid to ${parsed.merchant ?? 'Unknown'}`;
+    const alertBody = `Suggested category: ${parsed.suggestedCategory}${parsed.bankName ? ` · ${parsed.bankName}` : ''}`;
     await env.DB.batch([
       env.DB.prepare(
         `INSERT OR IGNORE INTO pending_transactions
@@ -1043,15 +1049,16 @@ async function syncUserGmail(
       env.DB.prepare(
         `INSERT INTO notifications (id, user_id, category, title, body, action_url, is_read, created_at)
          VALUES (?, ?, 'transaction', ?, ?, '/expenses', 0, ?)`
-      ).bind(
-        crypto.randomUUID(), userId,
-        `₹${parsed.amountPaise / 100} paid to ${parsed.merchant ?? 'Unknown'}`,
-        `Suggested category: ${parsed.suggestedCategory}${parsed.bankName ? ` · ${parsed.bankName}` : ''}`,
-        now
-      ),
+      ).bind(crypto.randomUUID(), userId, alertTitle, alertBody, now),
       env.DB.prepare('INSERT OR REPLACE INTO processed_emails (id, user_id, message_id, status, processed_at) VALUES (?, ?, ?, ?, ?)')
         .bind(already?.id ?? crypto.randomUUID(), userId, m.id, 'parsed', now),
     ]);
+    await sendPushToUser(env, userId, {
+      title: alertTitle,
+      body: alertBody,
+      url: '/expenses',
+      tag: `orbit-tx-${pendingId}`,
+    });
     added++;
   }
 
@@ -1234,6 +1241,110 @@ app.delete('/api/loans/:id', async (c) => {
   return c.json({ ok: true, data: { deleted: true } });
 });
 
+// Background Web Push helpers & routes
+async function ensurePushTable(db: D1Database) {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT UNIQUE NOT NULL,
+        p256dh_key TEXT NOT NULL,
+        auth_key TEXT NOT NULL,
+        device_label TEXT,
+        created_at TEXT NOT NULL
+      )`
+    )
+    .run();
+}
+
+async function sendPushToUser(
+  env: Env,
+  userId: string,
+  payload: { title: string; body: string; url?: string; tag?: string }
+): Promise<{ sent: number; failed: number }> {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) {
+    return { sent: 0, failed: 0 };
+  }
+  await ensurePushTable(env.DB);
+  const subs = await env.DB.prepare('SELECT id, endpoint, p256dh_key, auth_key FROM push_subscriptions WHERE user_id = ?')
+    .bind(userId)
+    .all<any>();
+
+  let sent = 0;
+  let failed = 0;
+  for (const sub of subs.results ?? []) {
+    try {
+      const result = await sendWebPush(sub, payload, {
+        publicKey: env.VAPID_PUBLIC_KEY,
+        privateKey: env.VAPID_PRIVATE_KEY,
+        subject: env.VAPID_SUBJECT || 'mailto:orbit@example.com',
+      });
+      if (result.ok) sent++;
+      else {
+        failed++;
+        if (result.expired) {
+          await env.DB.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(sub.id).run();
+        }
+      }
+    } catch {
+      failed++;
+    }
+  }
+  return { sent, failed };
+}
+
+app.get('/api/push/vapid-key', async (c) => {
+  const user = requireAuth(c);
+  if (user instanceof Response) return user;
+  await ensurePushTable(c.env.DB);
+  const countRow = await c.env.DB.prepare('SELECT COUNT(*) as cnt FROM push_subscriptions WHERE user_id = ?')
+    .bind(user.id)
+    .first<{ cnt: number }>();
+  return c.json({
+    ok: true,
+    data: {
+      configured: Boolean(c.env.VAPID_PUBLIC_KEY && c.env.VAPID_PRIVATE_KEY),
+      publicKey: c.env.VAPID_PUBLIC_KEY || null,
+      subscribedDevices: countRow?.cnt ?? 0,
+    },
+  });
+});
+
+app.post('/api/push/subscribe', async (c) => {
+  const user = requireAuth(c);
+  if (user instanceof Response) return user;
+  await ensurePushTable(c.env.DB);
+  const b = (await c.req.json().catch(() => ({}))) as {
+    endpoint?: string;
+    keys?: { p256dh?: string; auth?: string };
+    deviceLabel?: string;
+  };
+  if (!b.endpoint || !b.keys?.p256dh || !b.keys?.auth) {
+    return c.json({ ok: false, error: { code: 'INVALID_SUBSCRIPTION', message: 'Invalid push subscription.' } }, 400);
+  }
+  await c.env.DB.prepare(
+    `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh_key, auth_key, device_label, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh_key = excluded.p256dh_key, auth_key = excluded.auth_key`
+  )
+    .bind(crypto.randomUUID(), user.id, b.endpoint, b.keys.p256dh, b.keys.auth, b.deviceLabel ?? 'Device', nowIso())
+    .run();
+  return c.json({ ok: true, data: { subscribed: true } }, 201);
+});
+
+app.post('/api/push/test', async (c) => {
+  const user = requireAuth(c);
+  if (user instanceof Response) return user;
+  const res = await sendPushToUser(c.env, user.id, {
+    title: 'Orbit Background Push Active',
+    body: 'You will now receive 6:00 PM & 10:00 PM reminders even when Orbit is closed.',
+    url: '/expenses',
+    tag: 'orbit-test-push',
+  });
+  return c.json({ ok: true, data: res });
+});
+
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
@@ -1260,18 +1371,20 @@ export default {
           const now = nowIso();
           for (const row of counts.results ?? []) {
             if (!row.cnt) continue;
+            const title = `${slotLabel} Reminder: ${row.cnt} pending ${row.cnt === 1 ? 'transaction' : 'transactions'}`;
+            const body = 'Review and add or ignore your remaining transactions for today.';
             await env.DB.prepare(
               `INSERT INTO notifications (id, user_id, category, title, body, action_url, is_read, created_at)
                VALUES (?, ?, 'transaction', ?, ?, '/expenses', 0, ?)`
             )
-              .bind(
-                crypto.randomUUID(),
-                row.user_id,
-                `${slotLabel} Reminder: ${row.cnt} pending ${row.cnt === 1 ? 'transaction' : 'transactions'}`,
-                'Review and add or ignore your remaining transactions for today.',
-                now
-              )
+              .bind(crypto.randomUUID(), row.user_id, title, body, now)
               .run();
+            await sendPushToUser(env, row.user_id, {
+              title,
+              body,
+              url: '/expenses',
+              tag: `orbit-reminder-${slotLabel}`,
+            });
           }
           return;
         }

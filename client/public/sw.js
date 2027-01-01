@@ -1,4 +1,4 @@
-const CACHE_NAME = 'orbit-shell-v3';
+const CACHE_NAME = 'orbit-shell-v4';
 const APP_SHELL = ['/', '/offline.html', '/manifest.json', '/logo.png', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -15,6 +15,35 @@ self.addEventListener('activate', (event) => {
     )
   );
   self.clients.claim();
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'Orbit',
+    body: 'You have pending transactions to review.',
+    url: '/expenses',
+    tag: 'orbit-push',
+  };
+  try {
+    if (event.data) {
+      payload = { ...payload, ...event.data.json() };
+    }
+  } catch {
+    const txt = event.data ? event.data.text() : '';
+    if (txt) payload.body = txt;
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      silent: false,
+      vibrate: [200, 100, 200],
+      tag: payload.tag || 'orbit-push',
+      data: { url: payload.url || '/expenses' },
+    })
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {
